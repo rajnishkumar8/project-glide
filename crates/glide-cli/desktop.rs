@@ -1306,7 +1306,11 @@ impl Glide {
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(Text::new(format!("{names}  ▾")).size(12.5).color(p.accent))
+                        egui::Button::new(
+                            Text::new(format!("{names} · Change"))
+                                .size(12.5)
+                                .color(p.accent),
+                        )
                             .fill(p.surface_alt)
                             .stroke(Stroke::new(1.0_f32, p.border))
                             .corner_radius(CornerRadius::same(20))
