@@ -32,7 +32,7 @@ pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
 /// Sleek, compact MacBook-Pro–style Dynamic Notch dimensions (logical px, DPI-scaled cleanly).
-const IDLE_W: i32 = 280;
+const IDLE_W: i32 = 316;
 pub(crate) static SETTINGS_REQUEST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 #[cfg(windows)]
@@ -71,6 +71,7 @@ pub struct NotchShared {
     pub voice: VoiceEngine,
     pub hub: SteeringHub,
     pub config: Arc<RwLock<AppConfig>>,
+    pub runtime: tokio::runtime::Handle,
     pub open_companion: Arc<AtomicBool>,
     pub quit: Arc<AtomicBool>,
 }
@@ -555,9 +556,10 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             NotchHit::None => {}
         }
     } else {
+        #[cfg(windows)]
         if st.shared.config.read().notch_mode == NotchMode::Compact
-            && x as f32 / st.scale.max(0.5) < IDLE_W as f32 - 44. {
-            st.shared.open_companion.store(true, Ordering::SeqCst);
+            && x as f32 / st.scale.max(0.5) < IDLE_W as f32 - 44.
+        {
             return;
         }
         drop(guard);
@@ -1049,8 +1051,18 @@ fn paint_compact_notch(
     frame.fill_path(&mark.finish()?, &paint, FillRule::Winding, transform, None);
     if t <= 0.68 {
         if let Some(font) = regular.or(bold) {
-            draw_text(&mut frame, font, "Ask Glide…", 14.0 * scale,
-                (45. * scale) as i32, ((cy + 5.) * scale) as i32, (190, 212, 245));
+            #[cfg(windows)]
+            let (display, rgb) = if quick::is_typing() {
+                let txt = quick::typing_text();
+                (if txt.is_empty() { "|".to_string() } else { format!("{txt}|") }, (242, 248, 255))
+            } else {
+                ("Ask Glide…".to_string(), (190, 212, 245))
+            };
+            #[cfg(not(windows))]
+            let (display, rgb) = ("Ask Glide…".to_string(), (190, 212, 245));
+            let clipped = truncate_head(&display, font, 14.0 * scale, (lw - 134.).max(40.) * scale);
+            draw_text(&mut frame, font, &clipped, 14.0 * scale,
+                (45. * scale) as i32, ((cy + 5.) * scale) as i32, rgb);
         }
         for (offset, knob) in [(-4., 3.), (4., -3.)] {
             let x = lw - 62.;
@@ -2045,9 +2057,7 @@ pub fn preview(path: &str) -> Result<()> {
     bar.save_png(format!("{stem}-idle.png"))?;
     #[cfg(windows)]
     {
-        quick::paint(&bar, 1.5, &AppConfig::default(), 1)
-            .ok_or_else(|| anyhow!("Could not render settings"))?
-            .save_png(format!("{stem}-settings.png"))?;
+        quick::preview_all(&bar, 1.5, stem)?;
     }
     let compact_samples = [
         (

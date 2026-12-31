@@ -280,11 +280,15 @@ fn detect_model_family_and_label(model_path: &Path) -> (SttModelFamily, String) 
     } else if lower.contains("gigaam") {
         let label = if lower.contains("v4") { "GigaAM v4" } else { "GigaAM" };
         (SttModelFamily::GigaAm, label.to_string())
-    } else if lower == "whisper-small-q5_k_m" {
-        (SttModelFamily::WhisperUrdu, "Whisper Small · Multilingual".to_string())
+    } else if lower.contains("whisper-large-v3-turbo") || lower.contains("large-v3-turbo") {
+        (SttModelFamily::WhisperUrdu, "Whisper Large-v3-Turbo · 99 langs".to_string())
+    } else if lower.contains("whisper-medium") {
+        (SttModelFamily::WhisperUrdu, "Whisper Medium · 99 langs".to_string())
+    } else if lower.contains("whisper") {
+        (SttModelFamily::WhisperUrdu, "Whisper · Multilingual".to_string())
     } else if lower.contains("qwen3-asr") {
         (SttModelFamily::Qwen3Asr, "Qwen3-ASR".to_string())
-    } else if lower.contains("parakeet-tdt-0.6b-v3") {
+    } else if lower.contains("parakeet-tdt") {
         // TDT supports windowed transcription. Avoid the English-only Nemotron stream.
         (SttModelFamily::ParakeetUltra, "Handy Parakeet TDT v3".to_string())
     } else if lower.contains("parakeet-ultra") {
@@ -1147,6 +1151,10 @@ fn decoder_language(family: SttModelFamily, vi: bool, hint: &str) -> Option<&'st
         "en" => Some(c"en"),
         "bn" => Some(c"bn"),
         "ta" => Some(c"ta"),
+        "mr" => Some(c"mr"),
+        "te" => Some(c"te"),
+        "gu" => Some(c"gu"),
+        "pa" => Some(c"pa"),
         _ => None,
     }
 }
@@ -1157,5 +1165,7 @@ fn glide_language_routing() {
     assert_eq!(decoder_language(whisper, true, "hi"), Some(c"hi"));
     assert_eq!(decoder_language(whisper, false, "auto"), None);
     assert_eq!(decoder_language(whisper, false, "ur"), Some(c"ur"));
+    assert_eq!(decoder_language(whisper, false, "mr"), Some(c"mr"));
+    assert_eq!(decoder_language(whisper, false, "te"), Some(c"te"));
     assert_eq!(decoder_language(SttModelFamily::ParakeetUltra, false, "hi"), None);
 }

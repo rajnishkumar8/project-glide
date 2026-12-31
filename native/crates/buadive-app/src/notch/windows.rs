@@ -18,15 +18,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsWindowVisible, KillTimer,
     LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
-    TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, HTCLIENT,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
-    MSG, SM_CXSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
-    WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    GetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
+    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST,
+    IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_ACTIVATE, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
+    MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 pub(super) type Window = HWND;
@@ -199,6 +200,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         let _ = SetTimer(hwnd, TIMER_KEEPALIVE_ID, 1500, None);
     }
     sync_pointer_timer(hwnd);
+    quick::init_first_run();
     wake();
     render_and_present(hwnd);
 
@@ -292,6 +294,27 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
+/// Toggles `WS_EX_NOACTIVATE` off ONLY while the user is actively typing in the floating bar
+/// (or Instructions box) so normal clicks never steal focus from the active desktop app.
+fn set_typing_focus(hwnd: HWND, focus: bool) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let no_act = WS_EX_NOACTIVATE.0 as isize;
+        let next = if focus { ex & !no_act } else { ex | no_act };
+        if next != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED;
+            if !focus {
+                flags |= SWP_NOACTIVATE;
+            }
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        }
+        if focus {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 unsafe extern "system" fn notch_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -345,8 +368,16 @@ unsafe extern "system" fn notch_wnd_proc(
                 toggle_mic(hwnd);
             } else if ev == WM_RBUTTONUP {
                 if let Some(command) = pick_tray_command(hwnd) {
-                    if let Some(st) = state_slot().lock().as_ref() {
-                        command.signal(&st.shared.open_companion, &st.shared.quit);
+                    match command {
+                        TrayCommand::Open => {
+                            quick::open_settings();
+                            render_and_present(hwnd);
+                        }
+                        TrayCommand::Quit => {
+                            if let Some(st) = state_slot().lock().as_ref() {
+                                st.shared.quit.store(true, Ordering::SeqCst);
+                            }
+                        }
                     }
                 }
             }
@@ -374,7 +405,10 @@ unsafe extern "system" fn notch_wnd_proc(
                     let prev_stop = st.hovered_stop;
                     let prev_hide = st.hovered_hide;
                     update_hover(st, x, y);
-                    prev_row != st.hovered_row
+                    let q_hover = !st.expanded
+                        && quick::update_hover(x as f32 / st.scale.max(0.5), y as f32 / st.scale.max(0.5));
+                    q_hover
+                        || prev_row != st.hovered_row
                         || prev_stop != st.hovered_stop
                         || prev_hide != st.hovered_hide
                 } else {
@@ -408,11 +442,51 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let handled = state_slot().lock().as_ref().is_some_and(|st| {
-                !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact
-                    && quick::click(x as f32/st.scale.max(0.5), y as f32/st.scale.max(0.5), st)
+            let result = state_slot().lock().as_ref().map(|st| {
+                if !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact {
+                    quick::click(x as f32 / st.scale.max(0.5), y as f32 / st.scale.max(0.5), st)
+                } else {
+                    (false, false)
+                }
             });
-            if handled { render_and_present(hwnd); } else { handle_notch_click(hwnd, x, y); }
+            match result {
+                Some((true, focus)) => {
+                    set_typing_focus(hwnd, focus);
+                    render_and_present(hwnd);
+                }
+                _ => {
+                    set_typing_focus(hwnd, false);
+                    handle_notch_click(hwnd, x, y);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                if quick::handle_char(ch) {
+                    render_and_present(hwnd);
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KEYDOWN => {
+            let outcome = state_slot().lock().as_ref().map(|st| quick::handle_key(wparam.0 as u32, st));
+            if let Some((true, release)) = outcome {
+                if release {
+                    set_typing_focus(hwnd, false);
+                }
+                render_and_present(hwnd);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_KILLFOCUS => {
+            if quick::is_typing() {
+                quick::stop_typing();
+                set_typing_focus(hwnd, false);
+                render_and_present(hwnd);
+            }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
@@ -421,14 +495,14 @@ unsafe extern "system" fn notch_wnd_proc(
         }
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_SETCURSOR => {
-            let hand = is_cursor_over_interactive(hwnd);
+            let hand = quick::is_open() || is_cursor_over_interactive(hwnd);
             if let Ok(cur) = unsafe { LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) } {
                 unsafe { SetCursor(cur) };
                 return LRESULT(1);
             }
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEACTIVATE => LRESULT(if quick::is_typing() { MA_ACTIVATE } else { MA_NOACTIVATE } as isize),
         WAKE => {
             if let Some(st) = state_slot().lock().as_mut() {
                 st.last_tick = Instant::now();

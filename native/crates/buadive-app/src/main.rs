@@ -626,6 +626,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         voice: voice.clone(),
         hub: hub.clone(),
         config: Arc::clone(&cfg),
+        runtime: rt.handle().clone(),
         open_companion: Arc::clone(&open_companion),
         quit: Arc::clone(&quit),
     });

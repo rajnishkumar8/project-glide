@@ -7,6 +7,8 @@ mod echo;
 pub mod ffi;
 #[cfg(windows)]
 pub mod raw_mic;
+#[cfg(windows)]
+pub use raw_mic::{aec_status, AecStatus};
 pub mod resampler;
 pub mod ring;
 pub mod silero;

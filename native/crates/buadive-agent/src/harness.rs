@@ -2753,7 +2753,7 @@ impl AgentHarness {
                                                 let mut all_ok = true;
                                                 let mut last_out = String::new();
                                                 for sa in reflex_steps {
-                                                    if sa.is_consequential && cfg.confirm_dialog_enabled {
+                                                    if (sa.is_consequential || !cfg.confirm_risky_only) && cfg.confirm_dialog_enabled {
                                                         let approved = self.confirm_handler.as_ref().is_some_and(|h| {
                                                             h(&sa.step.tool, &sa.step.args.to_string(), &input.text)
                                                         });

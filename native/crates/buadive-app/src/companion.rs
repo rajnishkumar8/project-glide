@@ -440,7 +440,7 @@ impl CompanionState {
             network_summary: Some("Online · 24 ms".into()),
             preview_startup: None,
             active_lens_label: None,
-            speech_model: SpeechModel::Cohere2Nano,
+            speech_model: SpeechModel::WhisperUrdu,
             speech_installed: true,
             live_word_steer: true,
             text_session: buadive_voice::next_session(),
@@ -1399,13 +1399,15 @@ fn speech_label(model: SpeechModel) -> &'static str {
 
 fn speech_help(model: SpeechModel) -> &'static str {
     match model {
-        SpeechModel::Cohere2Nano => "Recommended main model · 14 languages, runs locally",
+        SpeechModel::ParakeetTdt => "Reuses your existing Handy Parakeet TDT model (EN + EU)",
+        SpeechModel::WhisperUrdu => "99 languages · Hindi, Hinglish, Urdu, Bengali, Tamil, English",
+        SpeechModel::WhisperLargeV3Turbo => "99 languages · Best speed & accuracy for Indian speech",
+        SpeechModel::WhisperMedium => "99 languages · High accuracy (larger CPU model)",
+        SpeechModel::Cohere2Nano => "Fast · 14 languages (no Hindi or Indian languages)",
         SpeechModel::GigaAm => "Russian + English, runs locally",
-        SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
-        SpeechModel::WhisperUrdu => "Choose Hindi, English or automatic detection for mixed speech in Voice settings",
-        SpeechModel::ParakeetTdt => "Checks your Handy cache before downloading",
+        SpeechModel::Qwen3Asr => "Indonesian, Chinese + English, runs locally",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
-        SpeechModel::Moonshine => "Legacy English model (retired — Cohere 2 Nano recommended)",
+        SpeechModel::Moonshine => "Legacy English model",
     }
 }
 
@@ -3142,8 +3144,9 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
                             return;
                         }
                         let key = api.gemini_api_key.clone();
+                        let live_model = cfg.live_model.clone();
                         d.voice.stop_listening();
-                        if let Err(e) = crate::gemini_live::start(key, cfg.voice.input_device.clone(), d.hub.clone()) {
+                        if let Err(e) = crate::gemini_live::start(key, live_model, cfg.voice.input_device.clone(), d.hub.clone()) {
                             s.toast = Some(e.to_string());
                         }
                     }
@@ -4329,6 +4332,9 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         .on_ready(move |_| {
             #[cfg(windows)]
             apply_window_icon_from_exe();
+            #[cfg(windows)]
+            ready_handle.hide();
+            #[cfg(not(windows))]
             if ready_deps.start_in_background && crate::notch::tray_ready() {
                 ready_handle.hide();
             }
@@ -4445,6 +4451,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         .swap(false, Ordering::SeqCst)
                         | pulse_deps.instance.open_requested();
 
+                    #[cfg(not(windows))]
                     if open_req {
                         let requested = crate::notch::SETTINGS_REQUEST.swap(0, Ordering::AcqRel);
                         pulse_handle.open();
@@ -4932,8 +4939,8 @@ mod tests {
         state.settings_page = 1;
         let mut rt = preview_runtime(state, (1140., 720.), 1.);
         rt.frame(0.);
-        assert_eq!(rt.state.speech_model, SpeechModel::Cohere2Nano);
-        // Primary buttons show exact model names + bracketed languages; Moonshine is retired from primary chips.
+        assert_eq!(rt.state.speech_model, SpeechModel::WhisperUrdu);
+        // Primary buttons show India + Handy models; Moonshine is retired from primary chips.
         for model in SpeechModel::PRIMARY {
             assert!(
                 rt.find(&format!("speech-{}", model.languages())).is_some(),
@@ -4948,12 +4955,12 @@ mod tests {
         // Selecting Moonshine via the Legacy models dropdown still works cleanly.
         rt.click_by_role("combobox", "Legacy models");
         rt.frame(0.25);
-        rt.click_by_role("option", "Moonshine Medium (English) · Retired");
+        rt.click_by_role("option", "Moonshine Medium (EN) · Retired");
         rt.frame(0.1);
         assert_eq!(rt.state.speech_model, SpeechModel::Moonshine);
-        // Clicking Cohere switches right back to main.
-        rt.click(&format!("speech-{}", SpeechModel::Cohere2Nano.languages()));
-        assert_eq!(rt.state.speech_model, SpeechModel::Cohere2Nano);
+        // Clicking Whisper Small switches right back to main.
+        rt.click(&format!("speech-{}", SpeechModel::WhisperUrdu.languages()));
+        assert_eq!(rt.state.speech_model, SpeechModel::WhisperUrdu);
     }
 
     #[test]

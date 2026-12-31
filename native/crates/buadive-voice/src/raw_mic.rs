@@ -101,6 +101,27 @@ struct Capture {
     channels: usize,
 }
 
+/// Reported state of Windows Acoustic Echo Cancellation for the active capture stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AecStatus {
+    Unknown,
+    Off,
+    On,
+    Bypassed,
+}
+
+static AEC_STATUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Returns the most recently observed Windows AEC state (never fails).
+pub fn aec_status() -> AecStatus {
+    match AEC_STATUS.load(Ordering::Acquire) {
+        1 => AecStatus::Off,
+        2 => AecStatus::On,
+        3 => AecStatus::Bypassed,
+        _ => AecStatus::Unknown,
+    }
+}
+
 impl Capture {
     unsafe fn start(name: &str, raw: bool) -> Result<Self> { unsafe {
         let client: IAudioClient2 = find(name)?.Activate(CLSCTX_ALL, None)?;
@@ -118,7 +139,9 @@ impl Capture {
         let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, BUFFER, 0, format, None);
         CoTaskMemFree(Some(format.cast_const().cast()));
         started?;
-        if !raw {
+        if raw {
+            AEC_STATUS.store(3, Ordering::Release);
+        } else {
             use windows::Win32::Media::Audio::{IAudioEffectsManager, AUDIO_EFFECT_STATE_ON};
             // Windows SDK ksmedia.h AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION.
             let aec = windows::core::GUID::from_u128(0x6f64adbe_8211_11e2_8c70_2c27d7f001fa);
@@ -133,6 +156,12 @@ impl Capture {
                 CoTaskMemFree(Some(ptr.cast_const().cast()));
                 Ok(on)
             })();
+            let code = match detected {
+                Ok(true) => 2,
+                Ok(false) => 1,
+                Err(_) => 0,
+            };
+            AEC_STATUS.store(code, Ordering::Release);
             tracing::info!("Windows communications input, acoustic echo cancellation: {:?}", detected.ok());
         }
         // Windows mixes shared sound as 32-bit float.
