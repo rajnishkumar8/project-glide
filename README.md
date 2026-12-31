@@ -41,7 +41,14 @@ Open **Connections** to select a provider. Requests use the selected account’s
 
 Set `GLIDE_OPENCODE` or `GLIDE_CODEX` to an absolute executable path for nonstandard installations. The CLI integrations start a new process per request. Response time and usage limits depend on the provider.
 
-**Desktop agent** sends the goal and compact step history to one provider. Review predicates carefully. A check result reveals whether a phrase was found. Raw screenshots, OCR text and window lists stay local. **Chat** with Desktop agent unchecked can compare multiple selected services. Voice uses a warm persistent Windows speech worker with live partial transcripts, sentence-chunked **Talk back** playback, mute, and instant Stop/Esc cancellation. Dictation requires review before sending.
+**Desktop agent** sends the goal and compact step history to one provider. Review predicates carefully. A check result reveals whether a phrase was found. Raw screenshots, OCR text and window lists stay local. **Chat** with Desktop agent unchecked can compare multiple selected services.
+
+### Local offline voice (Handy & Parakeet TDT)
+
+On Windows, Glide captures microphone audio natively via `winmm.dll` (16 kHz mono PCM) with a live level bar and transcribes offline using the bundled **transcribe.cpp** runtime (CPU/Vulkan, MIT license). No audio leaves your PC.
+
+- **If you already use Handy:** Glide automatically detects your downloaded `.gguf` models (like **Parakeet TDT**) in `%APPDATA%\com.pais.handy\models\` with zero extra downloads.
+- **If you don't use Handy:** Open **Connections → Local Voice → Open models folder** and drop any `transcribe.cpp` `.gguf` speech model (such as Parakeet TDT or Whisper) into `%APPDATA%\ProjectGlide\models\`, then click **Rescan models & mics**.
 
 ## Scope
 

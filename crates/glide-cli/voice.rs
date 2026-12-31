@@ -1,357 +1,280 @@
-//! Low-latency persistent speech worker for Windows.
-//! Keeps one warm System.Speech process alive across turns instead of cold-starting
-//! PowerShell on every utterance, supports partial hypotheses, sentence-chunked TTS,
-//! and instant barge-in / cancellation. Drops cleanly with no surviving child process.
-
-/// Minimal RFC 4648 base64 encoder so arbitrary UTF-8 lines never break framing.
-#[cfg(any(windows, test))]
-pub(crate) fn b64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = *chunk.get(1).unwrap_or(&0);
-        let b2 = *chunk.get(2).unwrap_or(&0);
-        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-#[cfg(any(windows, test))]
-pub(crate) fn b64_decode(input: &str) -> Option<Vec<u8>> {
-    fn val(b: u8) -> Option<u32> {
-        match b {
-            b'A'..=b'Z' => Some(u32::from(b - b'A')),
-            b'a'..=b'z' => Some(u32::from(b - b'a' + 26)),
-            b'0'..=b'9' => Some(u32::from(b - b'0' + 52)),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
-    if clean.is_empty() {
-        return Some(Vec::new());
-    }
-    if !clean.len().is_multiple_of(4) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(clean.len() / 4 * 3);
-    for chunk in clean.chunks(4) {
-        let a = val(chunk[0])?;
-        let b = val(chunk[1])?;
-        let pad_c = chunk[2] == b'=';
-        let pad_d = chunk[3] == b'=';
-        if pad_c && !pad_d {
-            return None;
-        }
-        let c = if pad_c { 0 } else { val(chunk[2])? };
-        let d = if pad_d { 0 } else { val(chunk[3])? };
-        let n = (a << 18) | (b << 12) | (c << 6) | d;
-        out.push(((n >> 16) & 0xff) as u8);
-        if !pad_c {
-            out.push(((n >> 8) & 0xff) as u8);
-        }
-        if !pad_d {
-            out.push((n & 0xff) as u8);
-        }
-    }
-    Some(out)
-}
+//! Local voice controller for Windows:
+//! - Captures 16 kHz mono PCM directly via winmm.dll with live RMS level metering.
+//! - Transcribes offline via transcribe.cpp reusing Handy's Parakeet TDT .gguf models.
+//! - Speaks replies via Windows SpeechSynthesizer (sentence-chunked, instant Stop).
 
 #[cfg(windows)]
 mod platform {
-    use super::{b64_decode, b64_encode};
-    use glide_core::voice::{split_speak_chunks, VoiceEvent};
+    use glide_core::input::Stop;
+    use glide_core::voice::{
+        preferred_model_index, split_speak_chunks, SpeechModelInfo, VadConfig,
+    };
+    use glide_platform_windows::audio::{list_microphones, record_utterance};
+    use glide_platform_windows::transcribe::{
+        discover_models, find_runtime_dir, glide_models_dir, TranscribeEngine,
+    };
     use std::{
         collections::VecDeque,
-        io::{BufRead, BufReader, Write},
+        io::Write,
         os::windows::process::CommandExt,
-        process::{Child, ChildStdin, Command, Stdio},
-        sync::mpsc,
+        path::PathBuf,
+        process::{Child, Command, Stdio},
+        sync::{
+            atomic::{AtomicU32, Ordering},
+            mpsc, Arc, Mutex,
+        },
         thread,
+        time::Duration,
     };
 
-    const WORKER_SCRIPT: &str = r#"
-$ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Speech
-[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-function Emit([string]$line) { [Console]::WriteLine($line); [Console]::Out.Flush() }
-function Enc([string]$text) { [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($text)) }
-function Dec([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b64)) }
-
-$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$synth.SetOutputToDefaultAudioDevice()
-$rec = $null
-try {
-    $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine
-    $rec.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
-    $rec.SetInputToDefaultAudioDevice()
-    $rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)
-    $rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)
-} catch {
-    $rec = $null
-}
-
-if ($null -ne $rec) {
-    Register-ObjectEvent -InputObject $rec -EventName SpeechDetected -SourceIdentifier G_START | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName SpeechHypothesized -SourceIdentifier G_PART | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName SpeechRecognized -SourceIdentifier G_FINAL | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName RecognizeCompleted -SourceIdentifier G_LEND | Out-Null
-}
-Register-ObjectEvent -InputObject $synth -EventName SpeakCompleted -SourceIdentifier G_SDONE | Out-Null
-
-$readTask = [Console]::In.ReadLineAsync()
-$gotFinal = $false
-Emit 'READY'
-
-while ($true) {
-    if ($readTask.IsCompleted) {
-        $line = $readTask.Result
-        if ($null -eq $line) { break }
-        $readTask = [Console]::In.ReadLineAsync()
-        if ($line -eq 'QUIT') { break }
-        elseif ($line -eq 'STOP') {
-            $synth.SpeakAsyncCancelAll()
-            if ($null -ne $rec) { $rec.RecognizeAsyncCancel() }
-            Emit 'STOPPED'
-        }
-        elseif ($line -eq 'LISTEN') {
-            if ($null -eq $rec) {
-                Emit ('ERR ' + (Enc 'Microphone or Windows speech recognition unavailable'))
-            } else {
-                $synth.SpeakAsyncCancelAll()
-                $rec.RecognizeAsyncCancel()
-                $gotFinal = $false
-                try {
-                    $rec.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
-                } catch {
-                    Emit ('ERR ' + (Enc 'Could not start listening. Check microphone access.'))
-                }
-            }
-        }
-        elseif ($line.StartsWith('SPEAK ')) {
-            $payload = $line.Substring(6)
-            try {
-                $text = Dec $payload
-                if ($text.Length -gt 0) {
-                    $synth.SpeakAsync($text) | Out-Null
-                    Emit 'SPEAKING'
-                } else {
-                    Emit 'SPEAK_DONE'
-                }
-            } catch {
-                Emit ('ERR ' + (Enc 'Could not synthesize speech'))
-            }
-        }
-    }
-    foreach ($ev in (Get-Event)) {
-        $id = $ev.SourceIdentifier
-        $args = $ev.SourceEventArgs
-        Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
-        if ($id -eq 'G_START') { Emit 'SPEECH_START' }
-        elseif ($id -eq 'G_PART' -and $args.Result) { Emit ('PARTIAL ' + (Enc $args.Result.Text)) }
-        elseif ($id -eq 'G_FINAL' -and $args.Result) {
-            $gotFinal = $true
-            Emit ('FINAL ' + (Enc $args.Result.Text))
-        }
-        elseif ($id -eq 'G_LEND') {
-            if (-not $gotFinal -and -not $args.Cancelled) {
-                Emit 'FINAL '
-            }
-            Emit 'LISTEN_END'
-        }
-        elseif ($id -eq 'G_SDONE') {
-            if (-not $args.Cancelled) { Emit 'SPEAK_DONE' }
-        }
-    }
-    Start-Sleep -Milliseconds 20
-}
-
-$synth.SpeakAsyncCancelAll()
-if ($null -ne $rec) { $rec.RecognizeAsyncCancel() }
-Get-EventSubscriber | Unregister-Event -ErrorAction SilentlyContinue
-if ($null -ne $rec) { $rec.Dispose() }
-$synth.Dispose()
-"#;
-
-    pub struct VoiceWorker {
-        child: Child,
-        stdin: ChildStdin,
-        events: mpsc::Receiver<VoiceEvent>,
-        speak_queue: VecDeque<String>,
-        speaking: bool,
-        warm: bool,
+    #[derive(Debug, Clone)]
+    pub enum WorkerEvent {
+        Listening,
+        Transcribing,
+        FinalText(String),
+        NoSpeech,
+        BackendReady(String),
+        Error(String),
+        SpeakDone,
     }
 
-    impl VoiceWorker {
-        pub fn spawn() -> std::io::Result<Self> {
-            let root = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
-            let exe = std::path::PathBuf::from(root)
-                .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-            let mut child = Command::new(exe)
-                .creation_flags(0x08000000)
-                .args(["-NoProfile", "-NonInteractive", "-Command", WORKER_SCRIPT])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?;
-            let stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
-            let stdout = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+    pub struct VoiceManager {
+        pub models: Vec<SpeechModelInfo>,
+        pub selected_model: Option<usize>,
+        pub microphones: Vec<String>,
+        pub runtime_ready: bool,
+        pub backend_label: String,
+        level_bits: Arc<AtomicU32>,
+        engine: Arc<Mutex<Option<TranscribeEngine>>>,
+        active_stop: Option<Stop>,
+        rx: Option<mpsc::Receiver<WorkerEvent>>,
+        tts_child: Option<Child>,
+        tts_queue: VecDeque<String>,
+    }
+
+    impl Default for VoiceManager {
+        fn default() -> Self {
+            let mut mgr = Self {
+                models: Vec::new(),
+                selected_model: None,
+                microphones: Vec::new(),
+                runtime_ready: false,
+                backend_label: String::new(),
+                level_bits: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+                engine: Arc::new(Mutex::new(None)),
+                active_stop: None,
+                rx: None,
+                tts_child: None,
+                tts_queue: VecDeque::new(),
+            };
+            mgr.refresh();
+            mgr
+        }
+    }
+
+    impl VoiceManager {
+        pub fn refresh(&mut self) {
+            self.microphones = list_microphones();
+            self.runtime_ready = find_runtime_dir().is_some();
+            self.models = discover_models();
+            self.selected_model = preferred_model_index(&self.models);
+        }
+
+        pub fn mic_level(&self) -> f32 {
+            f32::from_bits(self.level_bits.load(Ordering::Acquire)).clamp(0.0, 1.0)
+        }
+
+        pub fn selected_model_info(&self) -> Option<&SpeechModelInfo> {
+            self.selected_model.and_then(|i| self.models.get(i))
+        }
+
+        pub fn open_models_folder(&self) -> Result<(), String> {
+            let dir = glide_models_dir().ok_or("Cannot locate %APPDATA% folder.")?;
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create folder: {e}"))?;
+            Command::new("explorer.exe")
+                .arg(&dir)
+                .spawn()
+                .map_err(|e| format!("Could not open Explorer: {e}"))?;
+            Ok(())
+        }
+
+        /// Starts capturing one utterance via winmm.dll and transcribing it via transcribe.cpp.
+        pub fn start_listen(&mut self, stop: Stop) -> Result<(), String> {
+            self.stop_tts();
+            if self.microphones.is_empty() {
+                return Err(
+                    "No microphone detected. Check Windows Sound settings and Privacy → Microphone."
+                        .into(),
+                );
+            }
+            if !self.runtime_ready {
+                return Err(
+                    "transcribe.dll runtime missing beside glide.exe. Re-extract the full Windows release ZIP."
+                        .into(),
+                );
+            }
+            let model_info = self
+                .selected_model_info()
+                .cloned()
+                .ok_or_else(|| {
+                    "No local .gguf speech model found. Open Connections → Voice to see where Handy or Glide models go."
+                        .to_owned()
+                })?;
+
+            self.active_stop = Some(stop.clone());
             let (tx, rx) = mpsc::channel();
+            self.rx = Some(rx);
+
+            let level_bits = Arc::clone(&self.level_bits);
+            let engine_slot = Arc::clone(&self.engine);
+            let vad = VadConfig::default();
+
             thread::spawn(move || {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    let ev = if line == "READY" {
-                        // Internal ready signal mapped silently to no-op below via empty partial? Better: handle dedicated channel? Actually skip READY cleanly with Stopped=no.
-                        continue;
-                    } else if line == "SPEECH_START" {
-                        VoiceEvent::SpeechStart
-                    } else if line == "SPEAKING" {
-                        VoiceEvent::PlaybackStarted
-                    } else if line == "SPEAK_DONE" {
-                        VoiceEvent::PlaybackFinished
-                    } else if line == "STOPPED" {
-                        VoiceEvent::Stopped
-                    } else if line == "LISTEN_END" {
-                        continue;
-                    } else if let Some(b64) = line.strip_prefix("PARTIAL ") {
-                        let text = b64_decode(b64)
-                            .and_then(|b| String::from_utf8(b).ok())
-                            .unwrap_or_default();
-                        VoiceEvent::PartialTranscript(text)
-                    } else if let Some(b64) = line.strip_prefix("FINAL ") {
-                        let text = b64_decode(b64)
-                            .and_then(|b| String::from_utf8(b).ok())
-                            .unwrap_or_default();
-                        VoiceEvent::FinalTranscript(text)
-                    } else if let Some(b64) = line.strip_prefix("ERR ") {
-                        let text = b64_decode(b64)
-                            .and_then(|b| String::from_utf8(b).ok())
-                            .unwrap_or_else(|| "Windows speech error".into());
-                        VoiceEvent::Error(text)
-                    } else {
-                        continue;
-                    };
-                    if tx.send(ev).is_err() {
-                        break;
+                let _ = tx.send(WorkerEvent::Listening);
+                let pcm = match record_utterance(
+                    &stop,
+                    &level_bits,
+                    vad.energy_threshold,
+                    Duration::from_millis(u64::from(vad.silence_hang_ms)),
+                    Duration::from_secs(10),
+                ) {
+                    Ok(samples) => samples,
+                    Err(e) => {
+                        let _ = tx.send(WorkerEvent::Error(e));
+                        return;
+                    }
+                };
+                if pcm.is_empty() {
+                    let _ = tx.send(WorkerEvent::NoSpeech);
+                    return;
+                }
+                if stop.cancelled() {
+                    return;
+                }
+                let _ = tx.send(WorkerEvent::Transcribing);
+
+                let model_path = PathBuf::from(&model_info.path);
+                let mut guard = match engine_slot.lock() {
+                    Ok(g) => g,
+                    Err(_) => {
+                        let _ = tx.send(WorkerEvent::Error("Speech engine lock failed.".into()));
+                        return;
+                    }
+                };
+                let needs_load = guard
+                    .as_ref()
+                    .is_none_or(|eng| eng.loaded_model() != model_path.as_path());
+                if needs_load {
+                    match TranscribeEngine::load(&model_path) {
+                        Ok(eng) => {
+                            let label = format!("{} · {}", model_info.name, eng.backend_name());
+                            let _ = tx.send(WorkerEvent::BackendReady(label));
+                            *guard = Some(eng);
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::Error(e));
+                            return;
+                        }
+                    }
+                }
+                if let Some(eng) = guard.as_mut() {
+                    match eng.transcribe_pcm16(&pcm, &stop) {
+                        Ok(text) if text.trim().is_empty() => {
+                            let _ = tx.send(WorkerEvent::NoSpeech);
+                        }
+                        Ok(text) => {
+                            let _ = tx.send(WorkerEvent::FinalText(text));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(WorkerEvent::Error(e));
+                        }
                     }
                 }
             });
-            Ok(Self {
-                child,
-                stdin,
-                events: rx,
-                speak_queue: VecDeque::new(),
-                speaking: false,
-                warm: true,
-            })
+            Ok(())
         }
 
-        pub fn is_alive(&mut self) -> bool {
-            self.warm && matches!(self.child.try_wait(), Ok(None))
-        }
-
-        #[allow(dead_code)]
-        pub fn is_speaking(&self) -> bool {
-            self.speaking
-        }
-
-        fn send_line(&mut self, line: &str) -> bool {
-            writeln!(self.stdin, "{line}").is_ok() && self.stdin.flush().is_ok()
-        }
-
-        pub fn listen(&mut self) -> bool {
-            self.speak_queue.clear();
-            self.speaking = false;
-            self.send_line("LISTEN")
-        }
-
-        /// Splits reply into short sentence chunks so speech starts immediately.
-        pub fn speak(&mut self, text: &str) -> bool {
-            self.speak_queue.clear();
+        pub fn speak(&mut self, text: &str) -> Result<(), String> {
+            self.stop_tts();
             let capped: String = text.chars().take(3000).collect();
-            for chunk in split_speak_chunks(&capped, 220) {
-                self.speak_queue.push_back(chunk);
+            for chunk in split_speak_chunks(&capped, 240) {
+                self.tts_queue.push_back(chunk);
             }
-            self.next_chunk()
+            self.start_next_tts()
         }
 
-        fn next_chunk(&mut self) -> bool {
-            let Some(chunk) = self.speak_queue.pop_front() else {
-                self.speaking = false;
-                return true;
+        fn start_next_tts(&mut self) -> Result<(), String> {
+            let Some(chunk) = self.tts_queue.pop_front() else {
+                return Ok(());
             };
-            let encoded = b64_encode(chunk.as_bytes());
-            let ok = self.send_line(&format!("SPEAK {encoded}"));
-            self.speaking = ok;
-            ok
+            let root = std::env::var_os("SystemRoot").ok_or("SystemRoot missing")?;
+            let exe = PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+            let script = r#"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak([Console]::In.ReadToEnd())"#;
+            let mut child = Command::new(exe)
+                .creation_flags(0x08000000)
+                .args(["-NoProfile", "-NonInteractive", "-Command", script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Speech playback unavailable: {e}"))?;
+            if let Some(mut stdin) = child.stdin.take() {
+                thread::spawn(move || {
+                    let _ = stdin.write_all(chunk.as_bytes());
+                });
+            }
+            self.tts_child = Some(child);
+            Ok(())
+        }
+
+        pub fn stop_tts(&mut self) {
+            self.tts_queue.clear();
+            if let Some(mut child) = self.tts_child.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
         }
 
         pub fn stop(&mut self) {
-            self.speak_queue.clear();
-            self.speaking = false;
-            let _ = self.send_line("STOP");
+            if let Some(s) = self.active_stop.take() {
+                s.cancel();
+            }
+            self.rx = None;
+            self.level_bits.store(0.0f32.to_bits(), Ordering::Release);
+            self.stop_tts();
         }
 
-        pub fn poll(&mut self) -> Vec<VoiceEvent> {
+        pub fn poll(&mut self) -> Vec<WorkerEvent> {
             let mut out = Vec::new();
-            while let Ok(ev) = self.events.try_recv() {
-                if matches!(ev, VoiceEvent::PlaybackFinished) && !self.speak_queue.is_empty() {
-                    if !self.next_chunk() {
-                        out.push(VoiceEvent::Error("Speech worker disconnected".into()));
+            if let Some(rx) = &self.rx {
+                while let Ok(ev) = rx.try_recv() {
+                    if let WorkerEvent::BackendReady(ref label) = ev {
+                        self.backend_label = label.clone();
                     }
-                    continue;
+                    out.push(ev);
                 }
-                if matches!(ev, VoiceEvent::PlaybackFinished) {
-                    self.speaking = false;
+            }
+            if let Some(mut child) = self.tts_child.take() {
+                match child.try_wait() {
+                    Ok(None) => self.tts_child = Some(child),
+                    Ok(Some(_)) if !self.tts_queue.is_empty() => {
+                        if let Err(e) = self.start_next_tts() {
+                            out.push(WorkerEvent::Error(e));
+                        }
+                    }
+                    _ => out.push(WorkerEvent::SpeakDone),
                 }
-                out.push(ev);
             }
             out
         }
     }
 
-    impl Drop for VoiceWorker {
+    impl Drop for VoiceManager {
         fn drop(&mut self) {
-            self.warm = false;
-            let _ = self.send_line("QUIT");
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            self.stop();
         }
     }
 }
 
 #[cfg(windows)]
-pub use platform::VoiceWorker;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_roundtrip_handles_utf8_and_padding() {
-        for sample in ["", "a", "ab", "abc", "Hello, Glide!", "Open Excel 🚀"] {
-            let enc = b64_encode(sample.as_bytes());
-            let dec = b64_decode(&enc).unwrap();
-            assert_eq!(String::from_utf8(dec).unwrap(), sample);
-        }
-        assert!(b64_decode("abc").is_none());
-        assert!(b64_decode("aa=a").is_none());
-    }
-}
+pub use platform::{VoiceManager, WorkerEvent};

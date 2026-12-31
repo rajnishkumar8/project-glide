@@ -326,7 +326,7 @@ struct Glide {
     local_followup: bool,
     voice_session: VoiceSession,
     #[cfg(windows)]
-    voice_worker: Option<voice::VoiceWorker>,
+    voice_mgr: voice::VoiceManager,
     #[cfg(windows)]
     run: Option<Run>,
     prompt: String,
@@ -354,7 +354,7 @@ impl Default for Glide {
             local_followup: false,
             voice_session: VoiceSession::default(),
             #[cfg(windows)]
-            voice_worker: None,
+            voice_mgr: voice::VoiceManager::default(),
             #[cfg(windows)]
             run: None,
             prompt: String::new(),
@@ -423,9 +423,7 @@ impl Glide {
         self.voice_session.stop();
         #[cfg(windows)]
         {
-            if let Some(worker) = &mut self.voice_worker {
-                worker.stop();
-            }
+            self.voice_mgr.stop();
             self.run = None;
         }
         self.overlay = false;
@@ -535,48 +533,39 @@ impl Glide {
     }
 
     #[cfg(windows)]
-    fn ensure_voice_worker(&mut self) -> Option<&mut voice::VoiceWorker> {
-        let needs_spawn = match self.voice_worker.as_mut() {
-            Some(w) => !w.is_alive(),
-            None => true,
-        };
-        if needs_spawn {
-            match voice::VoiceWorker::spawn() {
-                Ok(w) => self.voice_worker = Some(w),
-                Err(_) => {
-                    self.status = "Windows speech unavailable".into();
-                    return None;
-                }
-            }
-        }
-        self.voice_worker.as_mut()
-    }
-
-    #[cfg(windows)]
     fn start_listening(&mut self, continuous: bool) {
         let mode = if continuous {
             VoiceMode::Continuous
         } else {
             VoiceMode::SingleUtterance
         };
-        if let Err(msg) = self.voice_session.barge_in(mode) {
-            self.status = msg.into();
-            return;
-        }
-        if let Some(worker) = self.ensure_voice_worker() {
-            if worker.listen() {
-                self.status = if continuous {
-                    "Live voice listening…"
-                } else {
-                    "Listening…"
-                }
-                .into();
-            } else {
-                self.voice_session.stop();
-                self.status = "Could not send listen command to speech worker.".into();
+        let stop = match self.voice_session.barge_in(mode) {
+            Ok(s) => s,
+            Err(msg) => {
+                self.status = msg.into();
+                return;
             }
-        } else {
-            self.voice_session.stop();
+        };
+        match self.voice_mgr.start_listen(stop) {
+            Ok(()) => {
+                let model = self
+                    .voice_mgr
+                    .selected_model_info()
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("local model");
+                self.status = format!(
+                    "{} ({model})…",
+                    if continuous {
+                        "Live voice listening"
+                    } else {
+                        "Listening"
+                    }
+                );
+            }
+            Err(msg) => {
+                self.voice_session.stop();
+                self.status = msg;
+            }
         }
     }
 
@@ -586,55 +575,72 @@ impl Glide {
             return;
         }
         self.voice_session.begin_speaking();
-        let owned = text.to_owned();
-        if let Some(worker) = self.ensure_voice_worker() {
-            if worker.speak(&owned) {
-                self.status = "Speaking…".into();
-            } else {
+        match self.voice_mgr.speak(text) {
+            Ok(()) => self.status = "Speaking…".into(),
+            Err(msg) => {
                 self.voice_session.stop();
-                self.status = "Could not start speech playback.".into();
+                self.status = msg;
             }
-        } else {
-            self.voice_session.stop();
         }
     }
 
     #[cfg(windows)]
     fn poll_voice(&mut self) {
-        let events = match self.voice_worker.as_mut() {
-            Some(w) => w.poll(),
-            None => return,
-        };
-        for ev in events {
-            match &ev {
-                glide_core::voice::VoiceEvent::SpeechStart => {
-                    self.status = "Hearing speech…".into();
+        for ev in self.voice_mgr.poll() {
+            match ev {
+                voice::WorkerEvent::Listening => {
+                    self.status = "Listening… speak into your microphone.".into();
                 }
-                glide_core::voice::VoiceEvent::PlaybackStarted => {
-                    self.status = "Speaking…".into();
+                voice::WorkerEvent::Transcribing => {
+                    self.voice_session
+                        .apply(glide_core::voice::VoiceEvent::PartialTranscript(
+                            "Transcribing locally…".into(),
+                        ));
+                    self.status = "Transcribing with local speech model…".into();
                 }
-                glide_core::voice::VoiceEvent::PlaybackFinished => {
+                voice::WorkerEvent::BackendReady(label) => {
+                    self.status = format!("Loaded {label}");
+                }
+                voice::WorkerEvent::NoSpeech => {
+                    self.voice_session
+                        .apply(glide_core::voice::VoiceEvent::PartialTranscript(String::new()));
+                    if self.voice_session.mode() == VoiceMode::Continuous
+                        && !self.voice_session.muted()
+                    {
+                        self.start_listening(true);
+                    } else {
+                        self.voice_session.stop();
+                        self.status = "No speech detected. Speak closer to the mic and retry.".into();
+                    }
+                }
+                voice::WorkerEvent::FinalText(text) => {
+                    if let Some(final_text) =
+                        self.voice_session
+                            .apply(glide_core::voice::VoiceEvent::FinalTranscript(text))
+                    {
+                        if !self.prompt.is_empty() {
+                            self.prompt.push(' ');
+                        }
+                        self.prompt.push_str(&final_text);
+                        self.next_action = None;
+                        self.task = Task::default();
+                        self.status = "Dictation ready. Review before sending.".into();
+                        if self.voice_session.mode() == VoiceMode::Continuous
+                            && !self.voice_session.muted()
+                        {
+                            self.start_listening(true);
+                        }
+                    }
+                }
+                voice::WorkerEvent::SpeakDone => {
+                    self.voice_session
+                        .apply(glide_core::voice::VoiceEvent::PlaybackFinished);
                     self.status = "Finished speaking.".into();
                 }
-                glide_core::voice::VoiceEvent::Error(msg) => {
-                    self.status = msg.clone();
-                }
-                _ => {}
-            }
-            if let Some(final_text) = self.voice_session.apply(ev) {
-                if !self.prompt.is_empty() {
-                    self.prompt.push(' ');
-                }
-                self.prompt.push_str(&final_text);
-                self.next_action = None;
-                self.task = Task::default();
-                self.status = "Review your dictation before sending.".into();
-                if self.voice_session.mode() == VoiceMode::Continuous
-                    && !self.voice_session.muted()
-                {
-                    if let Some(worker) = self.voice_worker.as_mut() {
-                        let _ = worker.listen();
-                    }
+                voice::WorkerEvent::Error(msg) => {
+                    self.voice_session
+                        .apply(glide_core::voice::VoiceEvent::Error(msg.clone()));
+                    self.status = msg;
                 }
             }
         }
@@ -770,10 +776,6 @@ struct Run {
 impl Drop for Glide {
     fn drop(&mut self) {
         self.stop();
-        #[cfg(windows)]
-        {
-            self.voice_worker = None;
-        }
     }
 }
 
@@ -1146,6 +1148,85 @@ impl Glide {
                 }
             });
         });
+
+        #[cfg(windows)]
+        {
+            ui.add_space(6.0);
+            card(p).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        Text::new("Local Voice · Handy & Parakeet TDT")
+                            .size(15.5)
+                            .strong()
+                            .color(p.text),
+                    );
+                    if self.voice_mgr.runtime_ready && !self.voice_mgr.models.is_empty() {
+                        chip(ui, "Ready offline", p.ok, p.accent_dim);
+                    } else {
+                        chip(ui, "Setup needed", p.warn, p.warn_bg);
+                    }
+                });
+                let mic_text = if self.voice_mgr.microphones.is_empty() {
+                    "No microphone detected — check Windows Privacy → Microphone.".to_owned()
+                } else {
+                    format!("Microphone: {}", self.voice_mgr.microphones.join(", "))
+                };
+                ui.label(
+                    Text::new(mic_text).size(12.0).color(
+                        if self.voice_mgr.microphones.is_empty() {
+                            p.danger
+                        } else {
+                            p.muted
+                        },
+                    ),
+                );
+                let rt_text = if self.voice_mgr.runtime_ready {
+                    "Engine: transcribe.cpp (CPU/Vulkan) found"
+                } else {
+                    "Engine: transcribe.dll missing beside glide.exe — extract the full release ZIP."
+                };
+                ui.label(
+                    Text::new(rt_text)
+                        .size(12.0)
+                        .color(if self.voice_mgr.runtime_ready {
+                            p.ok
+                        } else {
+                            p.warn
+                        }),
+                );
+                if self.voice_mgr.models.is_empty() {
+                    ui.label(
+                        Text::new("No .gguf speech model found yet. Install Handy and download Parakeet TDT, or drop any transcribe.cpp .gguf model into Glide's models folder.")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
+                } else {
+                    for i in 0..self.voice_mgr.models.len() {
+                        let m = &self.voice_mgr.models[i];
+                        let selected = self.voice_mgr.selected_model == Some(i);
+                        let label = format!("{} · {} MB ({})", m.name, m.size_mb, m.source);
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.voice_mgr.selected_model = Some(i);
+                        }
+                    }
+                }
+                ui.horizontal(|ui| {
+                    if ui.add(ghost_btn("Rescan models & mics", p)).clicked() {
+                        self.voice_mgr.refresh();
+                        self.status = format!(
+                            "Found {} model(s), {} microphone(s).",
+                            self.voice_mgr.models.len(),
+                            self.voice_mgr.microphones.len()
+                        );
+                    }
+                    if ui.add(ghost_btn("Open models folder", p)).clicked() {
+                        if let Err(e) = self.voice_mgr.open_models_folder() {
+                            self.status = e;
+                        }
+                    }
+                });
+            });
+        }
     }
 
     fn render_onboarding(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -1244,6 +1325,35 @@ impl Glide {
                 self.next_action = None;
             }
 
+            #[cfg(windows)]
+            if self.voice_session.state() == &VoiceState::Listening {
+                let level = self.voice_mgr.mic_level();
+                let model = self
+                    .voice_mgr
+                    .selected_model_info()
+                    .map(|m| m.name.as_str())
+                    .unwrap_or("Parakeet");
+                Frame::new()
+                    .fill(p.accent_dim)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                Text::new(format!("Mic live · {model}"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                            ui.add(
+                                egui::ProgressBar::new(level)
+                                    .fill(p.accent)
+                                    .desired_height(8.0),
+                            );
+                        });
+                    });
+            }
+
             if !self.voice_session.partial().is_empty() {
                 Frame::new()
                     .fill(p.accent_dim)
@@ -1251,7 +1361,7 @@ impl Glide {
                     .inner_margin(egui::Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.label(
-                            Text::new(format!("Listening: {}", self.voice_session.partial()))
+                            Text::new(self.voice_session.partial())
                                 .size(12.0)
                                 .color(p.accent),
                         );
@@ -1428,9 +1538,7 @@ impl Glide {
                     if ui.checkbox(&mut muted, "Mute").changed() {
                         self.voice_session.set_muted(muted);
                         if muted {
-                            if let Some(worker) = &mut self.voice_worker {
-                                worker.stop();
-                            }
+                            self.voice_mgr.stop();
                         }
                     }
                     ui.checkbox(&mut self.voice_session.auto_speak, "Talk back");
