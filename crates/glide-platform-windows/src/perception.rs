@@ -15,7 +15,7 @@ pub fn escape_pressed() -> bool {
 }
 
 // Scope COM and its objects to a single worker thread.
-fn worker<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn worker<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
     let value = f();
     unsafe { CoUninitialize() };
@@ -44,16 +44,15 @@ fn dimensions(w: i32, h: i32) -> Option<usize> {
     Some(w as usize * h as usize * 4)
 }
 
-// Copy the primary desktop into a top-down BGRA buffer. Release GDI objects
+// Copy a bounded screen region into a top-down BGRA buffer. Release GDI objects
 // before starting recognition, including on partial allocation failures.
-fn capture() -> Result<(i32, i32, Vec<u8>)> {
+pub(crate) fn capture([x, y, right, bottom]: [i32; 4]) -> Result<(i32, i32, Vec<u8>)> {
     unsafe {
         let screen = GetDC(None);
         if screen.is_invalid() {
             return Err(windows::core::Error::from_win32());
         }
-        let w = GetDeviceCaps(screen, HORZRES);
-        let h = GetDeviceCaps(screen, VERTRES);
+        let (w, h) = (right.saturating_sub(x), bottom.saturating_sub(y));
         let result = (|| {
             let size = dimensions(w, h).ok_or_else(|| {
                 windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG)
@@ -68,7 +67,7 @@ fn capture() -> Result<(i32, i32, Vec<u8>)> {
                 return Err(windows::core::Error::from_win32());
             }
             let old = SelectObject(dc, bitmap);
-            let copied = BitBlt(dc, 0, 0, w, h, screen, 0, 0, SRCCOPY);
+            let copied = BitBlt(dc, 0, 0, w, h, screen, x, y, SRCCOPY);
             SelectObject(dc, old);
             let mut info = BITMAPINFO::default();
             info.bmiHeader = BITMAPINFOHEADER {
@@ -107,7 +106,23 @@ fn capture() -> Result<(i32, i32, Vec<u8>)> {
 pub fn read_screen() -> Result<String> {
     worker(|| {
         let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-        let (w, h, data) = capture()?;
+        super::native::desktop()?;
+        let hwnd = unsafe { super::GetForegroundWindow() };
+        let info = super::read_window(hwnd).ok_or(windows::Win32::Foundation::E_FAIL)?;
+        let api: IUIAutomation =
+            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
+        let focused = unsafe { api.GetFocusedElement()? };
+        if unsafe {
+            focused.CurrentIsPassword()?.as_bool()
+                || focused.CurrentProcessId()? as u32 != info.process_id
+        } {
+            return Err(windows::Win32::Foundation::E_ACCESSDENIED.into());
+        }
+        let (w, h, data) = capture(info.bounds)?;
+        if unsafe { super::GetForegroundWindow() } != hwnd || super::read_window(hwnd) != Some(info)
+        {
+            return Err(windows::Win32::Foundation::E_ABORT.into());
+        }
         let writer = DataWriter::new()?;
         writer.WriteBytes(&data)?;
         drop(data);

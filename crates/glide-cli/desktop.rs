@@ -557,7 +557,7 @@ impl Glide {
                 ui.heading("Review local actions");
                 ui.label(self.proposal.join("  →  "));
                 if self.proposal.iter().any(|s| s == "ocr") {
-                    ui.label("Captures your entire primary display for local OCR.");
+                    ui.label("Reads the visible foreground window region locally, including any overlapping windows.");
                 }
                 if ui.button("Discard plan").clicked() {
                     self.proposal.clear();
@@ -572,7 +572,7 @@ impl Glide {
             ui.strong("On this PC");
             ui.horizontal_wrapped(|ui| {
                 for (title, step) in [
-                    ("Read primary screen", "ocr"),
+                    ("Read active window", "ocr"),
                     ("Inspect focus", "focus"),
                     ("List windows", "windows"),
                     ("Open Notepad", "notepad"),

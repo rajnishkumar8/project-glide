@@ -1,6 +1,7 @@
 //! Native Windows driver. The portable core has no Win32 dependencies.
 #![cfg(windows)]
 pub mod perception;
+pub mod native;
 use glide_core::{Action, App, DriverError, Outcome, PlatformDriver, WindowInfo};
 use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt, path::PathBuf, process::Command};
 type Hwnd = *mut c_void;
@@ -50,7 +51,7 @@ impl PlatformDriver for WindowsDriver {
             Action::InspectForeground => Ok(Outcome::Foreground(read_window(unsafe { GetForegroundWindow() }))),
             Action::ListWindows => { let mut windows = Vec::new(); let ok = unsafe { EnumWindows(collect, &mut windows as *mut Vec<WindowInfo> as isize) }; if ok == 0 { return Err(DriverError::Os("EnumWindows failed".into())); } Ok(Outcome::Windows(windows)) },
             Action::OpenApp(app) => open_app(*app),
-            Action::Annotate(_) => Err(DriverError::Unsupported),
+            Action::Input(_) | Action::Annotate(_) => Err(DriverError::Unsupported),
         }
     }
 }

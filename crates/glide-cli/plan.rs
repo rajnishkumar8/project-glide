@@ -1,6 +1,6 @@
 use glide_core::{Action, App};
 
-pub const INSTRUCTION:&str="Return only a JSON array of 1 to 6 distinct step names in execution order. Allowed names: notepad (launch), calculator (launch), windows (list titles), foreground (inspect active window), focus (read focused control), ocr (read primary screen). All reads stay local. If the full task is unsupported return []. Task:\n";
+pub const INSTRUCTION:&str="Return only a JSON array of 1 to 6 distinct step names in execution order. Allowed names: notepad (launch), calculator (launch), windows (list titles), foreground (inspect active window), focus (read focused control), ocr (read visible foreground window). All reads stay local. If the full task is unsupported return []. Task:\n";
 
 pub fn parse(text: &str) -> Result<Vec<String>, String> {
     let steps: Vec<String> =
@@ -33,7 +33,7 @@ pub fn execute(name: &str) -> Result<String, String> {
     match name {
         "ocr" => {
             return perception::read_screen().map_err(|_| {
-                "Check Windows OCR languages and primary display size (max 4096 per side).".into()
+                "Check Windows OCR languages and active window size (max 4096 per side).".into()
             })
         }
         "focus" => return perception::focused_control().map_err(|_| "Control unavailable.".into()),
