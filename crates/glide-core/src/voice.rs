@@ -139,29 +139,41 @@ pub fn preferred_model_index(models: &[SpeechModelInfo]) -> Option<usize> {
         .or(Some(0))
 }
 
-/// Scans a directory for `.gguf` speech model files without descending into unrelated folders.
+/// Scans a directory recursively (up to depth 5) for `.gguf` speech model files.
+/// Skips Hugging Face `blobs` and `.no_exist` directories so only readable filenames match.
 pub fn scan_gguf_dir(dir: &std::path::Path, source: &str) -> Vec<SpeechModelInfo> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
     let mut found = Vec::new();
+    scan_gguf_recursive(dir, source, 0, &mut found);
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+fn scan_gguf_recursive(
+    dir: &std::path::Path,
+    source: &str,
+    depth: u8,
+    found: &mut Vec<SpeechModelInfo>,
+) {
+    if depth > 5 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                for sub in sub_entries.flatten() {
-                    let sub_path = sub.path();
-                    if let Some(info) = gguf_info(&sub_path, source) {
-                        found.push(info);
-                    }
-                }
+            let skip = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| matches!(n, "blobs" | ".no_exist" | "refs"));
+            if !skip {
+                scan_gguf_recursive(&path, source, depth + 1, found);
             }
         } else if let Some(info) = gguf_info(&path, source) {
             found.push(info);
         }
     }
-    found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
 }
 
 fn gguf_info(path: &std::path::Path, source: &str) -> Option<SpeechModelInfo> {
