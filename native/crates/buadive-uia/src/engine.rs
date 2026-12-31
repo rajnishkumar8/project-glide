@@ -797,7 +797,10 @@ pub fn score_browser_tab_match(tab_title: &str, queries: &[String]) -> usize {
 }
 
 pub fn is_self_process(process_name: &str) -> bool {
-    matches!(process_name.trim().to_ascii_lowercase().as_str(), "glide-native.exe" | "buadive" | "bua dive")
+    matches!(
+        process_name.trim().to_ascii_lowercase().as_str(),
+        "glide-native.exe" | "glide-native" | "projectglide" | "project glide" | "buadive" | "bua dive"
+    )
 }
 
 /// Returns true for any window belonging to Project Glide itself (`glide-native.exe`, companion window,

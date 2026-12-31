@@ -288,7 +288,19 @@ pub(crate) fn home() -> PathBuf {
 fn is_self_app_name(name: &str) -> bool {
     let low = name.trim().to_ascii_lowercase();
     let compact: String = low.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    compact == "buadive" || compact == "buadiveexe" || compact == "buadivecomputer"
+    matches!(
+        compact.as_str(),
+        "projectglide"
+            | "projectglideexe"
+            | "projectglidenative"
+            | "glidenative"
+            | "glidenativeexe"
+            | "glide"
+            | "glideexe"
+            | "buadive"
+            | "buadiveexe"
+            | "buadivecomputer"
+    )
 }
 
 fn collect_files(
