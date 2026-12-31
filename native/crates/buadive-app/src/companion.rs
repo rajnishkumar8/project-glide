@@ -122,18 +122,18 @@ static ICON_EXTERNAL: Icon = Icon {
 };
 
 // Companion palette. The overlay owns its own colours and text metrics.
-fn bg_void() -> Color { Color::srgb(0x000000) }
-fn bg_sidebar() -> Color { Color::srgb(0x050506) }
-fn bg_surface() -> Color { Color::srgb(0x09090B) }
-fn bg_elevated() -> Color { Color::srgb(0x111113) }
-fn bg_hover() -> Color { Color::srgb(0x1C1C1F) }
-fn bg_code() -> Color { Color::srgb(0x040405) }
-fn border_subtle() -> Color { Color::srgb(0x1D1D20) }
-fn border_strong() -> Color { Color::srgb(0x303034) }
-fn text_primary() -> Color { Color::srgb(0xF4F4F5) }
-fn text_muted() -> Color { Color::srgb(0xB8B8C0) }
-fn text_dim() -> Color { Color::srgb(0x94949D) }
-fn accent() -> Color { Color::srgb(0xE4E4E7) }
+fn bg_void() -> Color { Color::srgb(0x091328) }
+fn bg_sidebar() -> Color { Color::srgb(0x0D1C33) }
+fn bg_surface() -> Color { Color::srgb(0x10213A) }
+fn bg_elevated() -> Color { Color::srgb(0x172E4C) }
+fn bg_hover() -> Color { Color::srgb(0x203E63) }
+fn bg_code() -> Color { Color::srgb(0x0A192D) }
+fn border_subtle() -> Color { Color::srgb(0x243C5D) }
+fn border_strong() -> Color { Color::srgb(0x3B5677) }
+fn text_primary() -> Color { Color::srgb(0xF1F6FF) }
+fn text_muted() -> Color { Color::srgb(0xC2D3E9) }
+fn text_dim() -> Color { Color::srgb(0x9CB5D4) }
+fn accent() -> Color { Color::srgb(0x82C3FF) }
 fn success_color() -> Color { Color::srgb(0x81D7BC) }
 fn warning_color() -> Color { Color::srgb(0xF3AB9E) }
 
@@ -1197,10 +1197,19 @@ impl CompanionState {
         let api = self.cfg_snapshot.accounts.iter_mut()
             .find(|a| a.kind.is_byok() && a.kind == self.cfg_snapshot.provider && a.selected)
             .map_or(&mut self.cfg_snapshot.byok, |a| &mut a.api);
+        if api.openai_base_url != self.openai_url_edit.text.trim() {
+            self.openai_key_edit = TextEdit::new("");
+        }
         api.openai_api_key = self.openai_key_edit.text.trim().to_string();
         api.openai_base_url = self.openai_url_edit.text.trim().to_string();
+        if api.anthropic_base_url != self.anthropic_url_edit.text.trim() {
+            self.anthropic_key_edit = TextEdit::new("");
+        }
         api.anthropic_api_key = self.anthropic_key_edit.text.trim().to_string();
         api.anthropic_base_url = self.anthropic_url_edit.text.trim().to_string();
+        if api.gemini_base_url != self.gemini_url_edit.text.trim() {
+            self.gemini_key_edit = TextEdit::new("");
+        }
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
         api.freebuff_api_key = self.freebuff_key_edit.text.trim().to_string();
         api.gemini_base_url = self.gemini_url_edit.text.trim().to_string();
@@ -4670,7 +4679,7 @@ mod tests {
         rt.frame(0.1);
         let cfg = &rt.state.cfg_snapshot;
         assert_eq!(cfg.byok.openai_base_url, "https://api.aimlapi.com/v1");
-        assert_eq!(cfg.byok.openai_api_key, "test-key");
+        assert!(cfg.byok.openai_api_key.is_empty(), "Changing servers must discard credentials");
         assert_eq!(cfg.model, "openai/gpt-4.1-mini");
         assert_eq!(cfg.provider, ProviderKind::OpenAiByok);
     }
