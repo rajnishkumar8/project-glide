@@ -122,6 +122,11 @@ impl CompanionState {
                 engine.disconnect(&old).await;
             });
         }
+        #[cfg(windows)]
+        if self.deps.is_some() && crate::vault::forget(&self.cfg_snapshot).is_err() {
+            self.connection_note = Some("Could not remove the Windows credential.".into());
+            return;
+        }
         self.cfg_snapshot.accounts.retain(|a| a.id != id);
         // Select the default before persisting, without saving the removed model as the default.
         if let Some((model, effort)) = self.cfg_snapshot.default_models.get(&kind).cloned() {

@@ -773,7 +773,7 @@ impl Default for AppConfig {
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: false,
             notch_mode: NotchMode::Compact,
-            floating_notch: false,
+            floating_notch: true,
             hide_notch: false,
             answers_on_screen: false,
             close_to_tray: true,

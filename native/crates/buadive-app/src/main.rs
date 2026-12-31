@@ -1,6 +1,8 @@
 mod app_control;
 mod dependencies;
 mod updates;
+#[cfg(windows)]
+mod vault;
 mod package;
 mod art;
 mod confirm;
@@ -429,7 +431,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         buadive_uia::ax::request_access();
         buadive_cursor::screenshot::request_screen_recording();
     }
-    let cfg = Arc::new(RwLock::new(AppConfig::load()));
+    let mut profile = AppConfig::load();
+    #[cfg(windows)]
+    vault::restore(&mut profile);
+    let cfg = Arc::new(RwLock::new(profile));
     let hub = SteeringHub::new();
     let traces = TraceStore::new();
     let uia = UiaEngine::start()?;

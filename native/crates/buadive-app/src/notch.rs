@@ -32,11 +32,11 @@ pub use platform::{rebind, registered, release_shortcut, wake};
 use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Window};
 
 /// Sleek, compact MacBook-Pro–style Dynamic Notch dimensions (logical px, DPI-scaled cleanly).
-const IDLE_W: i32 = 166;
+const IDLE_W: i32 = 280;
 const FLOATING_GAP: f32 = 10.0;
-const IDLE_H: i32 = 26;
+const IDLE_H: i32 = 42;
 const COMPACT_W: i32 = 342;
-const COMPACT_H: i32 = 36;
+const COMPACT_H: i32 = 44;
 const COMPACT_OUT_PAD_TOP: f32 = 8.0;
 const COMPACT_OUT_LINE_H: f32 = 16.0;
 const COMPACT_OUT_PAD_BOT: f32 = 11.0;
@@ -545,6 +545,11 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             NotchHit::None => {}
         }
     } else {
+        if st.shared.config.read().notch_mode == NotchMode::Compact
+            && x as f32 / st.scale.max(0.5) < IDLE_W as f32 - 44. {
+            st.shared.open_companion.store(true, Ordering::SeqCst);
+            return;
+        }
         drop(guard);
         toggle_mic(hwnd);
     }
@@ -990,60 +995,44 @@ fn paint_compact_notch(
     let h = (lh * scale).round().max(1.0);
     let mut frame = Pixmap::new(w as u32, h as u32)?;
 
-    // Pure borderless obsidian notch — zero glow underneath, zero outline!
-    let bottom_r = (13.0 + t * 5.0 + (extra_h / 40.0).min(1.0) * 3.0) * scale;
-    let body = notch_path(w, h, bottom_r, rows.floating)?;
+    let radius = (base_h * 0.46).min(21.) * scale;
+    let body = notch_path(w, h, radius, rows.floating)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::BLACK);
+    paint.set_color(Color::from_rgba8(16, 32, 61, 246));
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
+    paint.set_color(Color::from_rgba8(150, 201, 255, 102));
+    frame.stroke_path(&body, &paint, &Stroke { width: 1.6 * scale, ..Stroke::default() },
+        Transform::identity(), None);
 
     let transform = Transform::from_scale(scale, scale);
     let cy = base_h * 0.5;
     let (phase, primary_label, sub_label) = resolve_compact_phase(rows);
     let sec = rows.seconds;
 
-    // Crisp BUA logo on left — zero glow or ring behind logo!
-    let logo_size = (15.0 + t * 3.0) * scale;
-    let logo_cx = 20.0 + t * 2.0;
-    let logo_scale = logo_size / 256.0;
-    frame.draw_pixmap(
-        0,
-        0,
-        bua_logo_pixmap().as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bicubic,
-            ..Default::default()
-        },
-        Transform::from_row(
-            logo_scale,
-            0.0,
-            0.0,
-            logo_scale,
-            logo_cx * scale - logo_size * 0.5,
-            cy * scale - logo_size * 0.5,
-        ),
-        None,
-    );
-
+    // Glide mark and quick entry. Active tasks retain their dedicated Stop target.
+    paint.set_color(Color::from_rgba8(56, 128, 250, 255));
+    if let Some(tile) = rounded_rect(8., cy - 13., 26., 26., 9.) {
+        frame.fill_path(&tile, &paint, FillRule::Winding, transform, None);
+    }
+    let mut mark = PathBuilder::new();
+    mark.move_to(12., cy + 3.);
+    mark.line_to(29., cy - 7.);
+    mark.line_to(23., cy + 7.);
+    mark.line_to(21., cy + 1.);
+    mark.close();
+    paint.set_color(Color::WHITE);
+    frame.fill_path(&mark.finish()?, &paint, FillRule::Winding, transform, None);
     if t <= 0.68 {
-        // Idle collapsed pill monochrome resting wave
-        let bars = 16usize;
-        let wave_x0 = (IDLE_W as f32 * 0.5 - 12.0) * (1.0 - t) + 40.0 * t;
-        for i in 0..bars {
-            let u = i as f32 / (bars - 1) as f32;
-            let a = wave[i];
-            let ease_w = (u * std::f32::consts::PI).sin();
-            let active_amp = if rows.listening { a } else { a * 0.25 };
-            let height = 2.2 + t * (2.0 + active_amp * 10.5) * ease_w;
-            let bx = wave_x0 + i as f32 * 2.8;
-            let by = cy - height * 0.5;
-            let level = (108.0 + t * 78.0) as u8;
-            paint.set_color(Color::from_rgba8(level, level, level, 240));
-            if let Some(bar) = rounded_rect(bx, by, 1.5, height, 0.75) {
-                frame.fill_path(&bar, &paint, FillRule::Winding, transform, None);
-            }
+        if let Some(font) = regular.or(bold) {
+            draw_text(&mut frame, font, "Ask Glide…", 14.0 * scale,
+                (45. * scale) as i32, ((cy + 5.) * scale) as i32, (190, 212, 245));
         }
+        paint.set_color(Color::from_rgba8(53, 142, 255, 255));
+        if let Some(mic) = PathBuilder::from_circle(lw - 22., cy, 15.) {
+            frame.fill_path(&mic, &paint, FillRule::Winding, transform, None);
+        }
+        draw_mic(&mut frame, lw - 22., cy, scale, 255, true);
         return Some(frame);
     }
 

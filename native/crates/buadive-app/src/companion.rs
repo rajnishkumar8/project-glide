@@ -975,6 +975,23 @@ impl CompanionState {
         });
     }
 
+    fn manage_key(&mut self, remember: bool) {
+        #[cfg(windows)]
+        if self.deps.is_some() {
+            self.commit_config(true);
+            let result = if remember {
+                crate::vault::save(&self.cfg_snapshot)
+            } else {
+                crate::vault::forget(&self.cfg_snapshot)
+            };
+            self.toast = Some(match result {
+                Ok(()) if remember => "Saved in Windows Credential Manager".into(),
+                Ok(()) => "Saved key removed. This session stays connected.".into(),
+                Err(e) => e.to_string(),
+            });
+        }
+    }
+
     fn test_current_byok(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
         if self.byok_testing { return; }
@@ -1409,8 +1426,8 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
         }
         1 => {
             center = center.child(crate::art::light(content_width.min(470.), 1.))
-                .child(heading("Set up voice input"))
-                .child(note("Choose a language for local transcription. You can also continue with text."))
+                .child(heading("How would you like to speak?"))
+                .child(note("Parakeet Ultra checks for a verified Handy model first. You can also type."))
                 .child(note("Your chosen model receives commands and screen context."))
                 .child(el().h(6.))
                 .child(
@@ -1423,14 +1440,14 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
         }
         _ => {
             let mut choices = if small { col() } else { row() }.gap(10.).items_center();
-            for provider in s.providers.iter().filter(|p| matches!(p.kind, ProviderKind::Antigravity | ProviderKind::Codex)) {
+            for provider in s.providers.iter().filter(|p| matches!(p.kind, ProviderKind::OpenCode | ProviderKind::Codex)) {
                 choices = choices.child(provider_button(s, provider, k, "welcome"));
             }
             let selected = s.providers.iter().find(|p| p.kind == s.cfg_snapshot.provider && p.installed);
-            center = center.child(logo(84.)).child(heading("You’re in control."))
+            center = center.child(logo(84.)).child(heading("Choose your AI"))
                 .child(note(&format!("{} toggles the microphone. {} ends the task.", s.cfg_snapshot.hotkeys.toggle_notch,
                     if s.cfg_snapshot.hide_notch { "Esc" } else { "Stop on the notch" })))
-                .child(note("Try saying “Open YouTube” or type a task."))
+                .child(note("Choose a connected account or open settings for more providers."))
                 .child(el().h(12.))
                 .child(note(&format!("{}  ·  {}", s.cfg_snapshot.model_pill_label(),
                     match selected {
@@ -4042,6 +4059,13 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
         } else {
             row()
         })
+        .children((cfg!(windows) && kind != ProviderKind::FreebuffByok).then(|| {
+            row().gap(8.0)
+                .child(Button::new("Save key on this PC")
+                    .on_press(|s: &mut CompanionState| s.manage_key(true)).build(k).key("vault-save"))
+                .child(Button::new("Forget saved key")
+                    .on_press(|s: &mut CompanionState| s.manage_key(false)).build(k).key("vault-forget"))
+        }))
         .child(
             row()
                 .w_full()
