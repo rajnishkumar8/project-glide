@@ -110,3 +110,87 @@ mod routing_tests {
         assert_eq!(route.select(&profiles).err(), Some(RouteError::AmbiguousAccount));
     }
 }
+
+
+/// A transport owns credentials and must use only the selected account and model.
+/// Never retry a submitted prompt on another provider.
+pub trait TextProvider {
+    type Error;
+    fn complete(&mut self, account: &Profile, prompt: &str) -> Result<String, Self::Error>;
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextError<E> {
+    InvalidPrompt,
+    Routing(RouteError),
+    Provider(E),
+}
+
+impl Route<'_> {
+    /// Select before sending. Even a route with no extra requirements needs text support.
+    pub fn complete_text<P: TextProvider + ?Sized>(
+        &self,
+        profiles: &[Profile],
+        provider: &mut P,
+        prompt: &str,
+    ) -> Result<String, TextError<P::Error>> {
+        if prompt.trim().is_empty() {
+            return Err(TextError::InvalidPrompt);
+        }
+        let mut required = self.required.to_vec();
+        if !required.contains(&Capability::Text) {
+            required.push(Capability::Text);
+        }
+        let route = Route { required: &required, accounts: self.accounts, cost: self.cost };
+        let account = route.select(profiles).map_err(TextError::Routing)?;
+        provider.complete(account, prompt).map_err(TextError::Provider)
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake(Vec<String>);
+
+    impl TextProvider for Fake {
+        type Error = &'static str;
+        fn complete(&mut self, account: &Profile, prompt: &str) -> Result<String, Self::Error> {
+            self.0.push(account.id.clone());
+            match account.model.provider.as_str() {
+                "local" => Ok(format!("local: {prompt}")),
+                _ => Err("timeout"),
+            }
+        }
+    }
+
+    #[test]
+    fn dispatch_checks_policy_and_never_replays_after_a_timeout() {
+        let mut profiles = ["hosted", "local"].map(|id| Profile {
+            id: id.into(),
+            connection: if id == "local" { Connection::SelfHosted } else { Connection::ApiKey },
+            model: ModelDescriptor {
+                provider: id.into(), model: "test".into(),
+                capabilities: vec![Capability::Vision],
+                pricing: if id == "local" { Pricing::SelfHosted } else { Pricing::FreeQuota },
+            },
+            available: true,
+            free_quota_verified: false,
+        });
+        let route = Route {
+            accounts: &["hosted", "local"], required: &[Capability::Vision], cost: CostPolicy::FreeOnly,
+        };
+        let mut fake = Fake::default();
+        profiles[0].model.capabilities.push(Capability::Text);
+        assert_eq!(route.complete_text(&profiles, &mut fake, "hi"),
+                   Err(TextError::Routing(RouteError::NoEligibleProvider)));
+        profiles[1].model.capabilities.push(Capability::Text);
+        assert_eq!(route.complete_text(&profiles, &mut fake, " "), Err(TextError::InvalidPrompt));
+        assert!(fake.0.is_empty());
+        assert_eq!(route.complete_text(&profiles, &mut fake, "hi").unwrap(), "local: hi");
+        profiles[0].free_quota_verified = true;
+        assert_eq!(route.complete_text(&profiles, &mut fake, "hi"), Err(TextError::Provider("timeout")));
+        assert_eq!(fake.0, ["local", "hosted"]);
+    }
+}
