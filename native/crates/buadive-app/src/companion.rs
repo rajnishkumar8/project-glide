@@ -4347,7 +4347,19 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         .swap(false, Ordering::SeqCst)
                         | pulse_deps.instance.open_requested();
 
-                    if open_req { pulse_handle.open(); }
+                    if open_req {
+                        let requested = crate::notch::SETTINGS_REQUEST.swap(0, Ordering::AcqRel);
+                        pulse_handle.open();
+                        pulse_handle.update(move |s, _| {
+                            if s.setup_page.is_some() { return; }
+                            if let Some(page) = requested.checked_sub(1) {
+                                s.tab = ActiveTab::Models;
+                                s.settings_page = page;
+                            } else {
+                                s.tab = ActiveTab::Timeline;
+                            }
+                        });
+                    }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
                     let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.last_error.clone());

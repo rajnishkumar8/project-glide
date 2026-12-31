@@ -33,6 +33,8 @@ use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Windo
 
 /// Sleek, compact MacBook-Pro–style Dynamic Notch dimensions (logical px, DPI-scaled cleanly).
 const IDLE_W: i32 = 280;
+pub(crate) static SETTINGS_REQUEST: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 const FLOATING_GAP: f32 = 10.0;
 const IDLE_H: i32 = 42;
 const COMPACT_W: i32 = 342;
@@ -1027,6 +1029,14 @@ fn paint_compact_notch(
         if let Some(font) = regular.or(bold) {
             draw_text(&mut frame, font, "Ask Glide…", 14.0 * scale,
                 (45. * scale) as i32, ((cy + 5.) * scale) as i32, (190, 212, 245));
+        }
+        for (offset, knob) in [(-4., 3.), (4., -3.)] {
+            let x = lw - 62.;
+            paint.set_color(Color::from_rgba8(185, 214, 249, 255));
+            frame.fill_path(&rounded_rect(x - 8., cy + offset - 0.8, 16., 1.6, 0.8)?,
+                &paint, FillRule::Winding, transform, None);
+            frame.fill_path(&PathBuilder::from_circle(x + knob, cy + offset, 2.5)?,
+                &paint, FillRule::Winding, transform, None);
         }
         paint.set_color(Color::from_rgba8(53, 142, 255, 255));
         if let Some(mic) = PathBuilder::from_circle(lw - 22., cy, 15.) {

@@ -279,6 +279,34 @@ fn pick_tray_command(hwnd: HWND) -> Option<TrayCommand> {
     }
 }
 
+// Do not hold the notch lock during the Win32 menu's nested event loop.
+fn glide_settings(hwnd: HWND) {
+    let choice = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Your AI"));
+        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Voice and language"));
+        let _ = AppendMenuW(menu, MF_STRING, 3, w!("Access and shortcuts"));
+        let _ = AppendMenuW(menu, MF_STRING, 4, w!("Connected accounts"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, 5, w!("Switch compact / detailed view"));
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY,
+            pt.x, pt.y, 0, hwnd, None);
+        let _ = DestroyMenu(menu);
+        id.0 as usize
+    };
+    if choice == 5 {
+        toggle_notch_mode(hwnd);
+    } else if (1..=4).contains(&choice) {
+        if let Some(st) = state_slot().lock().as_ref() {
+            SETTINGS_REQUEST.store(choice, Ordering::Release);
+            st.shared.open_companion.store(true, Ordering::Release);
+        }
+    }
+}
+
 fn remove_tray_icon(hwnd: HWND) {
     TRAY_READY.store(false, Ordering::Release);
     unsafe {
@@ -408,7 +436,12 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            handle_notch_click(hwnd, x, y);
+            let settings = state_slot().lock().as_ref().is_some_and(|st| {
+                !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact
+                    && (IDLE_W as f32 - 82.0..IDLE_W as f32 - 44.0)
+                        .contains(&(x as f32 / st.scale.max(0.5)))
+            });
+            if settings { glide_settings(hwnd); } else { handle_notch_click(hwnd, x, y); }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
