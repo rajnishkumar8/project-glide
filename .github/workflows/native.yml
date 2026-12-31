@@ -24,6 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
+      - run: rustup component add clippy
       - run: cargo clippy --locked --workspace --all-targets -- -W clippy::all
       - run: cargo test --locked --workspace --lib
       - run: cargo test --locked --release -p buadive-app --bin buadive -- vault_roundtrip handy_cache_requires_verified_content live_protocol safe_reason_redacts_keys workflow_deltas workflow_windows_control every_speech_model_has_a_pinned_download
