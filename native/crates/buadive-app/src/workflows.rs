@@ -6,6 +6,25 @@ use buadive_uia::{UiAction, UiSnapshot, UiaEngine};
 use serde::{Serialize, Deserialize};
 use std::{collections::BTreeMap, time::Duration};
 use tokio::time::sleep;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+static MODE: AtomicU8 = AtomicU8::new(0);
+pub fn status() -> Option<&'static str> {
+    match MODE.load(Ordering::Acquire) {
+        1 => Some("Recording toggles"),
+        2 => Some("Replaying toggles"),
+        3 => Some("Focus target app"),
+        _ => None,
+    }
+}
+struct Session;
+impl Drop for Session {
+    fn drop(&mut self) {
+        MODE.store(0, Ordering::Release);
+        crate::notch::wake();
+    }
+}
+
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 struct Selector {
@@ -58,7 +77,7 @@ fn changes(before: &Controls, after: &Controls) -> Result<Vec<Step>> {
 }
 
 fn guard(d: &AppDeps, epoch:u64) -> Result<()> {
-    ensure!(epoch == d.hub.cancel_epoch() && !d.harness.status().running
+    ensure!(!d.config.read().hide_notch && epoch == d.hub.cancel_epoch() && !d.harness.status().running
         && !d.voice.is_listening() && !crate::gemini_live::active(), "Workflow stopped");
     Ok(())
 }
@@ -79,9 +98,17 @@ async fn view(d:&AppDeps, uia:&UiaEngine, epoch:u64, expected:Option<isize>) -> 
 pub async fn run(d:&AppDeps, record:bool) -> Result<String> {
     let epoch=d.hub.cancel_epoch();
     guard(d,epoch)?;
+    ensure!(!d.config.read().hide_notch, "Show the floating bar before starting");
+    ensure!(MODE.compare_exchange(0,3,Ordering::AcqRel,Ordering::Acquire).is_ok(), "Workflow busy");
+    let _session=Session;
+    crate::notch::wake();
     let path=buadive_core::AppConfig::config_path().with_file_name("workflow-v1.json");
     let uia=UiaEngine::start()?;
-    sleep(Duration::from_secs(4)).await;
+    for _ in 0..40 {
+        sleep(Duration::from_millis(100)).await;
+        guard(d,epoch)?;
+    }
+    MODE.store(if record {1}else{2},Ordering::Release);
     let initial=view(d,&uia,epoch,None).await?;
     let id=Some(initial.window.hwnd);
     if record {
