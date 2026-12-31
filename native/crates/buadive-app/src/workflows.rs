@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 static MODE: AtomicU8 = AtomicU8::new(0);
 pub fn status() -> Option<&'static str> {
     match MODE.load(Ordering::Acquire) {
-        1 => Some("Recording toggles"),
-        2 => Some("Replaying toggles"),
+        1 => Some("Recording controls"),
+        2 => Some("Replaying controls"),
         3 => Some("Focus target app"),
         _ => None,
     }
@@ -34,7 +34,7 @@ struct Selector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum State { Checked(bool) }
+enum State { Checked(bool), Selected(bool) }
 
 type Controls = BTreeMap<Selector, Option<(String, State)>>;
 #[derive(Debug, Serialize, Deserialize)]
@@ -57,6 +57,8 @@ fn controls(view: &UiSnapshot) -> Controls {
             if has("checked") { State::Checked(true) }
             else if has("unchecked") { State::Checked(false) }
             else { continue; }
+        } else if matches!(n.role.as_str(),"rad" | "tab") && n.actions.contains(&UiAction::Select) {
+            State::Selected(has("selected"))
         } else { continue };
         let key = Selector { role:n.role.clone(), name:n.name.clone(), automation:n.automation_id.clone() };
         map.entry(key).and_modify(|v| *v = None).or_insert(Some((n.id.clone(),state)));
@@ -68,6 +70,8 @@ fn changes(before: &Controls, after: &Controls) -> Result<Vec<Step>> {
     let mut steps = Vec::new();
     for (key, entry) in after {
         let Some((_, state)) = entry else { continue };
+        // Selecting another tab also deselects the previous one.
+        if *state == State::Selected(false) { continue; }
         if let Some(Some((_, previous))) = before.get(key) {
             if previous != state { steps.push(Step { target:key.clone(), after:*state }); }
         }
@@ -123,13 +127,13 @@ pub async fn run(d:&AppDeps, record:bool) -> Result<String> {
             ensure!(flow.steps.len()<=32,"Too many changes");
             prev=next;
         }
-        ensure!(!flow.steps.is_empty(),"No supported toggle changes detected");
+        ensure!(!flow.steps.is_empty(),"No supported control changes detected");
         guard(d,epoch)?;
         std::fs::create_dir_all(path.parent().context("Missing profile folder")?)?;
         let temporary=path.with_extension("pending");
         std::fs::write(&temporary,serde_json::to_vec_pretty(&flow)?)?;
         std::fs::rename(temporary,path)?;
-        return Ok(format!("Saved {} toggle changes locally",flow.steps.len()));
+        return Ok(format!("Saved {} control changes locally",flow.steps.len()));
     }
     ensure!(std::fs::metadata(&path).context("Record a workflow first")?.len()<65536);
     let flow:Workflow=serde_json::from_slice(&std::fs::read(path)?)?;
@@ -137,7 +141,11 @@ pub async fn run(d:&AppDeps, record:bool) -> Result<String> {
     ensure!(flow.process==initial.window.process_name && flow.class==initial.window.class_name,
         "This workflow belongs to a different app");
     for step in &flow.steps {
-        let State::Checked(goal)=step.after;
+        let description = match step.after {
+            State::Checked(goal) => format!("Turn {} {}",step.target.name,if goal {"on"}else{"off"}),
+            State::Selected(true) => format!("Select {}", step.target.name),
+            State::Selected(false) => anyhow::bail!("Invalid selection"),
+        };
         let resolve=|s:&UiSnapshot| -> Result<(String,State)> {
             ensure!(s.window.process_name==flow.process && s.window.class_name==flow.class);
             controls(s).remove(&step.target).flatten().context("Control missing or ambiguous")
@@ -145,8 +153,8 @@ pub async fn run(d:&AppDeps, record:bool) -> Result<String> {
         let prior=view(d,&uia,epoch,id).await?;
         let (_,state)=resolve(&prior)?;
         if state==step.after {continue}
-        ensure!(state==State::Checked(!goal));
-        let req=ConfirmRequest { action:format!("Turn {} {}",step.target.name,if goal {"on"}else{"off"}),
+        ensure!(std::mem::discriminant(&state)==std::mem::discriminant(&step.after));
+        let req=ConfirmRequest { action:description,
             target:prior.window.title.clone(), detail:format!("Replay a local workflow in {}",flow.process) };
         let approval=tokio::task::spawn_blocking(move || crate::confirm::request_human_confirmation(&req)).await?;
         ensure!(approval==ConfirmOutcome::Approved,"Replay cancelled");
@@ -154,7 +162,11 @@ pub async fn run(d:&AppDeps, record:bool) -> Result<String> {
         let (fresh,now)=resolve(&current)?;
         ensure!(current.window.title==prior.window.title && now==state,"Target changed during approval");
         guard(d,epoch)?;
-        ensure!(uia.toggle(&fresh).await?.used_pattern,"Toggle unavailable");
+        let outcome=match step.after {
+            State::Checked(_) => uia.toggle(&fresh).await?,
+            State::Selected(_) => uia.select(&fresh).await?,
+        };
+        ensure!(outcome.used_pattern,"Native control unavailable");
         let mut verified=false;
         for _ in 0..8 {
             sleep(Duration::from_millis(120)).await;
@@ -180,6 +192,15 @@ fn workflow_deltas() {
     assert!(changes(&a,&b).is_err());
     a.insert(selector("B"),None);
     assert_eq!(changes(&a,&b).unwrap().len(),1);
+    let mut from=Controls::new();
+    let mut to=Controls::new();
+    for (title, prior) in [("first",true),("second",false)] {
+        from.insert(selector(title),Some((title.into(),State::Selected(prior))));
+        to.insert(selector(title),Some((title.into(),State::Selected(!prior))));
+    }
+    let selected=changes(&from,&to).unwrap();
+    assert_eq!(selected.len(),1);
+    assert_eq!(selected[0].target.name,"second");
 }
 
 /// Hosted integration fixture. Only ever target the window created by this child.
