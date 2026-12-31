@@ -623,7 +623,7 @@ fn cached_parakeet(root: &Path, known: &[(&str, u64, &str)]) -> Option<PathBuf> 
 
 pub async fn reuse_handy(model: SpeechModel) -> Option<PathBuf> {
     tokio::task::spawn_blocking(move || {
-        let roots = buadive_core::handy_and_hf_roots();
+        let roots = buadive_core::config::handy_and_hf_roots();
         let pinned = model_file(model);
         let fallback_slice = [(pinned.0, pinned.2, pinned.3)];
         let known: &[(&str, u64, &str)] = if model == SpeechModel::ParakeetTdt {

@@ -234,6 +234,55 @@ pub async fn run_path(d: &AppDeps, record: bool, selected_path: Option<PathBuf>)
     .await
 }
 
+fn guard_raw(
+    hub: &buadive_core::SteeringHub,
+    voice: &buadive_voice::VoiceEngine,
+    harness: &buadive_agent::AgentHarness,
+    config: &parking_lot::RwLock<buadive_core::AppConfig>,
+    epoch: u64,
+) -> Result<()> {
+    ensure!(
+        !config.read().hide_notch
+            && epoch == hub.cancel_epoch()
+            && !harness.status().running
+            && !voice.is_listening()
+            && !crate::gemini_live::active(),
+        "Workflow stopped"
+    );
+    Ok(())
+}
+
+async fn view_raw(
+    hub: &buadive_core::SteeringHub,
+    voice: &buadive_voice::VoiceEngine,
+    harness: &buadive_agent::AgentHarness,
+    config: &parking_lot::RwLock<buadive_core::AppConfig>,
+    uia: &UiaEngine,
+    epoch: u64,
+    expected: Option<isize>,
+) -> Result<UiSnapshot> {
+    guard_raw(hub, voice, harness, config, epoch)?;
+    let w = uia.foreground_window_info().await?;
+    ensure!(
+        !buadive_uia::is_self_window(&w)
+            && !w.process_name.is_empty()
+            && !config.read().is_app_excluded(&w.process_name, &w.title),
+        "Choose an allowed application"
+    );
+    ensure!(expected.is_none_or(|id| id == w.hwnd), "Foreground changed");
+    let snap = uia.snapshot_foreground(160).await?;
+    ensure!(
+        snap.window.hwnd == w.hwnd
+            && snap.window.title == w.title
+            && !snap.is_excluded_window
+            && snap.window.process_name == w.process_name
+            && snap.window.is_foreground,
+        "Window changed"
+    );
+    guard_raw(hub, voice, harness, config, epoch)?;
+    Ok(snap)
+}
+
 pub async fn run_raw(
     hub: &buadive_core::SteeringHub,
     voice: &buadive_voice::VoiceEngine,
@@ -242,41 +291,8 @@ pub async fn run_raw(
     record: bool,
     selected_path: Option<PathBuf>,
 ) -> Result<String> {
-    let guard_raw = |epoch: u64| -> Result<()> {
-        ensure!(
-            !config.read().hide_notch
-                && epoch == hub.cancel_epoch()
-                && !harness.status().running
-                && !voice.is_listening()
-                && !crate::gemini_live::active(),
-            "Workflow stopped"
-        );
-        Ok(())
-    };
-    let view_raw = |uia: &UiaEngine, epoch: u64, expected: Option<isize>| async move {
-        guard_raw(epoch)?;
-        let w = uia.foreground_window_info().await?;
-        ensure!(
-            !buadive_uia::is_self_window(&w)
-                && !w.process_name.is_empty()
-                && !config.read().is_app_excluded(&w.process_name, &w.title),
-            "Choose an allowed application"
-        );
-        ensure!(expected.is_none_or(|id| id == w.hwnd), "Foreground changed");
-        let snap = uia.snapshot_foreground(160).await?;
-        ensure!(
-            snap.window.hwnd == w.hwnd
-                && snap.window.title == w.title
-                && !snap.is_excluded_window
-                && snap.window.process_name == w.process_name
-                && snap.window.is_foreground,
-            "Window changed"
-        );
-        guard_raw(epoch)?;
-        Ok::<UiSnapshot, anyhow::Error>(snap)
-    };
     let epoch = hub.cancel_epoch();
-    guard_raw(epoch)?;
+    guard_raw(hub, voice, harness, config, epoch)?;
     ensure!(!config.read().hide_notch, "Show the floating bar before starting");
     ensure!(
         MODE.compare_exchange(0, 3, Ordering::AcqRel, Ordering::Acquire).is_ok(),
@@ -287,10 +303,10 @@ pub async fn run_raw(
     let uia = UiaEngine::start()?;
     for _ in 0..40 {
         sleep(Duration::from_millis(100)).await;
-        guard_raw(epoch)?;
+        guard_raw(hub, voice, harness, config, epoch)?;
     }
     MODE.store(if record { 1 } else { 2 }, Ordering::Release);
-    let initial = view_raw(&uia, epoch, None).await?;
+    let initial = view_raw(hub, voice, harness, config, &uia, epoch, None).await?;
     let id = Some(initial.window.hwnd);
 
     if record {
@@ -310,9 +326,9 @@ pub async fn run_raw(
         let end = tokio::time::Instant::now() + Duration::from_secs(15);
         while tokio::time::Instant::now() < end {
             sleep(Duration::from_millis(250)).await;
-            guard_raw(epoch)?;
+            guard_raw(hub, voice, harness, config, epoch)?;
             // Tolerate brief focus switches (e.g. notification toast) instead of losing everything.
-            let Ok(snap) = view_raw(&uia, epoch, id).await else {
+            let Ok(snap) = view_raw(hub, voice, harness, config, &uia, epoch, id).await else {
                 continue;
             };
             let next = controls(&snap);
@@ -326,7 +342,7 @@ pub async fn run_raw(
             prev = next;
         }
         ensure!(!flow.steps.is_empty(), "No supported control changes detected");
-        guard_raw(epoch)?;
+        guard_raw(hub, voice, harness, config, epoch)?;
         let dir = workflows_dir();
         std::fs::create_dir_all(&dir)?;
         let ts = std::time::SystemTime::now()
@@ -367,7 +383,7 @@ pub async fn run_raw(
                 .flatten()
                 .context("Control missing or ambiguous")
         };
-        let prior = view_raw(&uia, epoch, id).await?;
+        let prior = view_raw(hub, voice, harness, config, &uia, epoch, id).await?;
         let (_, state) = resolve(&prior)?;
         if state == step.after {
             continue;
@@ -382,13 +398,13 @@ pub async fn run_raw(
             tokio::task::spawn_blocking(move || crate::confirm::request_human_confirmation(&req))
                 .await?;
         ensure!(approval == ConfirmOutcome::Approved, "Replay cancelled");
-        let current = view_raw(&uia, epoch, id).await?;
+        let current = view_raw(hub, voice, harness, config, &uia, epoch, id).await?;
         let (fresh, now) = resolve(&current)?;
         ensure!(
             current.window.title == prior.window.title && now == state,
             "Target changed during approval"
         );
-        guard_raw(epoch)?;
+        guard_raw(hub, voice, harness, config, epoch)?;
         let outcome = match step.after {
             State::Checked(_) => uia.toggle(&fresh).await?,
             State::Selected(_) => uia.select(&fresh).await?,
@@ -397,7 +413,7 @@ pub async fn run_raw(
         let mut verified = false;
         for _ in 0..8 {
             sleep(Duration::from_millis(120)).await;
-            if resolve(&view_raw(&uia, epoch, id).await?)?.1 == step.after {
+            if resolve(&view_raw(hub, voice, harness, config, &uia, epoch, id).await?)?.1 == step.after {
                 verified = true;
                 break;
             }

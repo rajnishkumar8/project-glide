@@ -198,7 +198,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     }
 }
 
-pub(super) fn update_hover(x: f32, y: f32) -> bool {
+pub(super) fn update_hover(_x: f32, y: f32) -> bool {
     let prev = HOVER_IDX.load(Ordering::Acquire);
     let page = PAGE.load(Ordering::Acquire);
     let next = if page == PAGE_ROOT && y >= PANEL_TOP + HEADER_H {
