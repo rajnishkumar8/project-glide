@@ -28,3 +28,85 @@ impl CostPolicy {
         model.pricing = Pricing::Paid; assert!(!CostPolicy::FreeOnly.permits(&model, true)); model.pricing = Pricing::Unknown; assert!(!CostPolicy::AllowPaid.permits(&model, true));
     }
 }
+
+/// Each entry is a configured account/model pair. Credentials live outside the router.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Connection { ApiKey, Subscription, Agent, SelfHosted }
+
+pub struct Profile {
+    pub id: String,
+    pub connection: Connection,
+    pub model: ModelDescriptor,
+    pub available: bool,
+    pub free_quota_verified: bool,
+}
+
+pub struct Route<'a> {
+    pub required: &'a [Capability],
+    // The first entry is preferred. Only explicitly listed backups may be selected.
+    pub accounts: &'a [&'a str],
+    pub cost: CostPolicy,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RouteError { InvalidRequest, AmbiguousAccount, NoEligibleProvider }
+
+impl Route<'_> {
+    pub fn select<'a>(&self, profiles: &'a [Profile]) -> Result<&'a Profile, RouteError> {
+        if self.required.is_empty() || self.accounts.iter().any(|id| id.trim().is_empty()) {
+            return Err(RouteError::InvalidRequest);
+        }
+        for id in self.accounts {
+            let mut matches = profiles.iter().filter(|p| p.id.as_str() == *id);
+            let Some(profile) = matches.next() else { continue };
+            if matches.next().is_some() { return Err(RouteError::AmbiguousAccount); }
+            if profile.available
+                && self.required.iter().all(|c| profile.model.capabilities.contains(c))
+                && self.cost.permits(&profile.model, profile.free_quota_verified)
+            {
+                return Ok(profile);
+            }
+        }
+        Err(RouteError::NoEligibleProvider)
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    fn profile(id: &str, capability: Capability) -> Profile {
+        Profile {
+            id: id.into(), connection: Connection::ApiKey, available: true,
+            free_quota_verified: true,
+            model: ModelDescriptor { provider: "sample".into(), model: id.into(),
+                capabilities: vec![capability], pricing: Pricing::FreeQuota },
+        }
+    }
+
+    #[test]
+    fn independent_routes_respect_task_permissions() {
+        let profiles = [profile("voice", Capability::SpeechToText), profile("brain", Capability::Text)];
+        let speech = Route { required: &[Capability::SpeechToText], accounts: &["voice"], cost: CostPolicy::FreeOnly };
+        let text = Route { required: &[Capability::Text], accounts: &["brain"], cost: CostPolicy::FreeOnly };
+        let (a, b) = (speech.select(&profiles).unwrap(), text.select(&profiles).unwrap());
+        assert_eq!((a.id.as_str(), b.id.as_str()), ("voice", "brain"));
+        let blocked = Route { required: &[Capability::Text], ..speech };
+        assert_eq!(blocked.select(&profiles).err(), Some(RouteError::NoEligibleProvider));
+    }
+
+    #[test]
+    fn fallback_respects_price_availability_and_all_capabilities() {
+        let mut profiles = [profile("first", Capability::Text), profile("second", Capability::Text)];
+        let route = Route { required: &[Capability::Text, Capability::Vision],
+            accounts: &["first", "second"], cost: CostPolicy::FreeOnly };
+        profiles[1].model.capabilities.push(Capability::Vision);
+        assert_eq!(route.select(&profiles).unwrap().id, "second");
+        profiles[0].model.capabilities.push(Capability::Vision);
+        assert_eq!(route.select(&profiles).unwrap().id, "first");
+        profiles[0].available = false;
+        profiles[1].free_quota_verified = false;
+        assert_eq!(route.select(&profiles).err(), Some(RouteError::NoEligibleProvider));
+        profiles[1].id = "first".into();
+        assert_eq!(route.select(&profiles).err(), Some(RouteError::AmbiguousAccount));
+    }
+}

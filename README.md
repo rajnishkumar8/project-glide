@@ -1,6 +1,6 @@
 # Project Glide
 
-**Working name.** A lightweight, Windows-first desktop AI agent in Rust, with macOS and Linux planned. The repository is private during development.
+**Working name.** A lightweight, Windows-first desktop AI agent in Rust, with macOS and Linux planned. Early development under the MIT license.
 
 ## Product goals
 - Voice and text interaction, locally enforced stop and user takeover.
@@ -33,9 +33,24 @@ Install stable Rust (MSVC host on Windows) and the C++ build tools with Windows 
 ```powershell
 cargo test --workspace
 cargo build --workspace
+cargo run -- watch
 cargo run -- inspect
 cargo run -- windows
 cargo run -- open notepad
 ```
 
 The last three commands inspect the active window, list visible window titles, or explicitly open Notepad, respectively. On macOS and Linux the portable core can be built and tested, but native actions are not implemented yet.
+
+## Try the Windows preview
+
+After a successful main build, open [Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml), select the run, and download the glide-windows-x64 artifact within seven days. Extract it and run the following in PowerShell from the extracted folder.
+
+```powershell
+.\glide-cli.exe watch
+```
+
+Switch windows, then return to the terminal and press Enter. This displays window titles locally, which may expose private information in terminal recordings. It does not record audio or contact a provider. The preview executable is unsigned.
+
+## Provider selection
+
+Each task has its own ordered list of allowed account IDs. A single ID pins the task to one account. Multiple IDs enable explicit fallback. The router checks availability, all required capabilities and the cost policy. Self-hosted connections can incur infrastructure charges. The routing library currently works with supplied metadata only. Live provider requests and account setup are still in development.

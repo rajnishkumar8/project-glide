@@ -1,10 +1,14 @@
 name: Rust checks
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   workspace:
     strategy:
@@ -12,8 +16,24 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace
-      - run: cargo build --workspace
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --workspace
+      - run: cargo +stable clippy --workspace --all-targets
+      - run: cargo +stable build --workspace --release
+      - name: Verify Windows CLI without opening applications
+        if: runner.os == 'Windows'
+        run: |
+          $help = & .\target\release\glide-cli.exe
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch 'Commands') { throw 'CLI check failed' }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows' && github.event_name != 'pull_request'
+        with:
+          name: glide-windows-x64
+          path: target/release/glide-cli.exe
+          if-no-files-found: error
+          retention-days: 7
