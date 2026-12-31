@@ -987,7 +987,9 @@ mod tests {
             ("gigaam-v4-e2e-rnnt-Q8_0.gguf", SttModelFamily::GigaAm, "GigaAM v4"),
             ("Qwen3-ASR-0.6B-Q4_K_M.gguf", SttModelFamily::Qwen3Asr, "Qwen3-ASR"),
             ("parakeet-ultra-Q4_K_M.gguf", SttModelFamily::ParakeetUltra, "Parakeet Ultra"),
-            ("parakeet-tdt-0.6b-v3-Q4_K_M.gguf", SttModelFamily::ParakeetNemotron, "Parakeet Streaming"),
+            ("parakeet-tdt-0.6b-v3-Q4_K_M.gguf", SttModelFamily::ParakeetUltra, "Handy Parakeet TDT v3"),
+            ("whisper-large-v3-turbo-Q4_K_M.gguf", SttModelFamily::WhisperUrdu, "Whisper Large-v3-Turbo · 99 langs"),
+            ("whisper-medium-Q5_K_M.gguf", SttModelFamily::WhisperUrdu, "Whisper Medium · 99 langs"),
             ("moonshine-streaming-medium-Q8_0.gguf", SttModelFamily::MoonshineStreaming, "Moonshine Medium Streaming"),
         ] {
             assert_eq!(detect_model_family_and_label(Path::new(file)), (family, label.to_string()));
