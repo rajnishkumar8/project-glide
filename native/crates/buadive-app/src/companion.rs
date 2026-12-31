@@ -1111,6 +1111,7 @@ impl CompanionState {
     }
 
     fn stop_active(&mut self) {
+        crate::gemini_live::stop();
         if let Some(ref deps) = self.deps {
             let _ = buadive_cursor::emergency_release_all_inputs();
             deps.harness.lens.clear();
@@ -1377,7 +1378,7 @@ fn speech_help(model: SpeechModel) -> &'static str {
         SpeechModel::Cohere2Nano => "Recommended main model · 14 languages, runs locally",
         SpeechModel::GigaAm => "Russian + English, runs locally",
         SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
-        SpeechModel::WhisperUrdu => "Urdu (Pakistan), runs locally",
+        SpeechModel::WhisperUrdu => "Choose Hindi, English or automatic detection for mixed speech in Voice settings",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
         SpeechModel::Moonshine => "Legacy English model (retired — Cohere 2 Nano recommended)",
     }
@@ -3094,7 +3095,50 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
     let listening = s.voice_ui.listening;
     let level = if listening { (s.voice_ui.rms_level * 1800.).clamp(0., meter_width) } else { 0. };
     let name = if s.voice_ui.mic_name.is_empty() { "Waiting for microphone…" } else { &s.voice_ui.mic_name };
+    #[cfg(windows)]
+    let live_controls = {
+        let live = crate::gemini_live::active();
+        let (heard, reply) = crate::gemini_live::transcript();
+        col().w_full().gap(8.)
+            .child(text("Gemini Live · Google receives microphone audio for up to five minutes. API charges may apply. No screen sharing.").wrap())
+            .child(Button::new(if live { "Stop sharing microphone" } else { "Share mic with Google" })
+                .on_press(|s: &mut CompanionState| {
+                    if crate::gemini_live::active() {
+                        crate::gemini_live::stop();
+                    } else if let Some(d) = &s.deps {
+                        if d.harness.status().running || s.cfg_snapshot.hide_notch {
+                            s.toast = Some("Finish the task and show the floating bar first.".into());
+                            return;
+                        }
+                        let cfg = &s.cfg_snapshot;
+                        let key = cfg.account(&ProviderKind::GeminiByok)
+                            .map_or(&cfg.byok, |a| &a.api).gemini_api_key.clone();
+                        d.voice.stop_listening();
+                        if let Err(e) = crate::gemini_live::start(key, cfg.voice.input_device.clone(), d.hub.clone()) {
+                            s.toast = Some(e.to_string());
+                        }
+                    }
+                    crate::notch::wake();
+                }).build(k).key("glide-live"))
+            .child(text(heard.clone()).wrap())
+            .child(text(reply).wrap())
+            .children((!heard.is_empty() && !live).then(|| {
+                Button::new("Review as a task")
+                    .on_press(|s: &mut CompanionState| {
+                        if !s.goal_edit.text.trim().is_empty() {
+                            s.toast = Some("Finish your existing draft first.".into());
+                            return;
+                        }
+                        s.goal_edit = TextEdit::new(&crate::gemini_live::transcript().0);
+                        s.live_word_steer = false;
+                        s.tab = ActiveTab::Timeline;
+                    }).build(k).key("glide-live-review")
+            }))
+    };
+    #[cfg(not(windows))]
+    let live_controls = col();
     let input = section_card("Microphone", col().w_full().gap(14.)
+        .child(live_controls)
         .child(row().w_full().gap(12.).items_center()
             .child(col().grow(1.).shrink().min_w(0.).child(microphone))
             .child(Button::new("Refresh").variant(ButtonVariant::GhostMuted)
@@ -3156,6 +3200,21 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
             .child(field_label("Cohere Transcribe 2 Nano is the main model. Speech is transcribed locally on this computer."))
             .child(speech_options(s, k, "seg-speech-model", stack))
             .child(legacy_speech)
+            .children((s.speech_model == SpeechModel::WhisperUrdu).then(|| {
+                let mut choices = row().w_full().flex_wrap().gap(6.);
+                for (tag, title) in [("auto", "Auto · Hinglish"), ("hi", "Hindi"), ("en", "English"),
+                                     ("ur", "Urdu"), ("bn", "Bengali"), ("ta", "Tamil")] {
+                    let selected = s.cfg_snapshot.voice.whisper_language == tag;
+                    choices = choices.child(Button::new(title)
+                        .variant(if selected { ButtonVariant::Contrast } else { ButtonVariant::Neutral })
+                        .on_press(move |s: &mut CompanionState| {
+                            s.cfg_snapshot.voice.whisper_language = tag.into();
+                            s.commit_config(true);
+                            if let Some(deps) = &s.deps { deps.voice.reload(s.cfg_snapshot.voice.clone()); }
+                        }).build(k).key(format!("whisper-{tag}")));
+                }
+                choices
+            }))
             .children((s.speech_model == SpeechModel::ParakeetUltra).then(|| {
                 toggle_row(
                     "Romanian speech (Română)",
@@ -4341,7 +4400,10 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         break;
                     }
                     let running = pulse_deps.harness.status().running;
-                    let listening = pulse_deps.voice.is_listening();
+                    if crate::gemini_live::active() && (running || pulse_deps.voice.is_listening() || pulse_deps.config.read().hide_notch) {
+                        crate::gemini_live::stop();
+                    }
+                    let listening = pulse_deps.voice.is_listening() || crate::gemini_live::active();
                     let open_req = pulse_deps
                         .open_companion_signal
                         .swap(false, Ordering::SeqCst)

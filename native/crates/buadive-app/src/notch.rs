@@ -233,6 +233,11 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
 }
 
 fn toggle_mic(hwnd: Window) {
+    if crate::gemini_live::active() {
+        crate::gemini_live::stop();
+        wake();
+        return;
+    }
     if let Some(st) = state_slot().lock().as_mut() {
         let on = st.shared.voice.toggle_listening();
         st.mic_until = Some(Instant::now() + Duration::from_millis(1400));
@@ -292,7 +297,7 @@ fn toggle_notch_mode(hwnd: Window) {
 fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, output_fresh: bool, cli_booting: bool) -> bool {
     let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
     // Always use the sleek compact pill for passive background CLI cold-starts when idle!
-    pref_compact || (cli_booting && !running && !listening && !output_fresh)
+    crate::gemini_live::active() || pref_compact || (cli_booting && !running && !listening && !output_fresh)
 }
 
 /// The agent's status as the notch shows it. A reply written on the screen doesn't hold the notch open.
@@ -416,7 +421,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         return NotchHit::None;
     }
     let live = live_status(st);
-    let listening = st.shared.voice.is_listening();
+    let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
     let active_provider = st.shared.config.read().provider.clone();
     let cli_booting = st
         .shared
@@ -493,6 +498,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             NotchHit::Stop => {
                 let live = live_status(st);
                 let _ = buadive_cursor::emergency_release_all_inputs();
+                crate::gemini_live::stop();
                 st.shared.hub.request_cancel();
                 st.shared.voice.stop_listening();
                 st.shared.harness.lens.clear();
@@ -519,7 +525,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             }
             NotchHit::ToggleMode => {
                 let live = live_status(st);
-                let listening = st.shared.voice.is_listening();
+                let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
                 let has_out = is_compact_output_visible(
                     &live.output_text,
                     live.output_updated_at,
@@ -623,7 +629,7 @@ fn tick_notch_animation(hwnd: Window) {
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
         }
-        let listening = st.shared.voice.is_listening();
+        let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
         let active_provider = st.shared.config.read().provider.clone();
         let cli_startup = st
             .shared
@@ -769,7 +775,7 @@ fn render_and_present(hwnd: Window) {
     }
     let voice = st.shared.voice.ui_state();
     let live = live_status(st);
-    let listening = st.shared.voice.is_listening();
+    let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
     let active_provider = st.shared.config.read().provider.clone();
     let cli_startup = st
         .shared
@@ -862,6 +868,9 @@ enum CompactPhase {
 }
 
 fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, &'a str, String) {
+    if crate::gemini_live::active() {
+        return (CompactPhase::Listening, "Mic → Google", "Live".into());
+    }
     // Active execution (Thinking / Acting / Reading / Verifying / Watching) always takes priority
     // over any background warm-up so the user sees live progress immediately.
     if let Some(net) = rows.network_badge.filter(|s| s.starts_with("Offline - retrying")) {

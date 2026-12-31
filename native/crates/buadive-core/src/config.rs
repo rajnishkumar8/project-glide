@@ -276,6 +276,9 @@ pub struct VoiceConfig {
     /// Write what Parakeet Ultra hears with Romanian letters. It picks an alphabet by itself, even Cyrillic.
     #[serde(default)]
     pub romanian_speech: bool,
+    /// Missing fields preserve existing Urdu profiles. New profiles use auto detection.
+    #[serde(default = "legacy_whisper_language")]
+    pub whisper_language: String,
     pub vad_model_path: String,
     /// Number of new words before firing an incremental mid-flight steer
     pub steer_word_stride: usize,
@@ -356,6 +359,8 @@ fn default_voice_paths() -> [String; 3] {
     ]
 }
 
+fn legacy_whisper_language() -> String { "ur".into() }
+
 impl Default for VoiceConfig {
     fn default() -> Self {
         let [transcribe_dll_path, stt_model_path, vad_model_path] = default_voice_paths();
@@ -368,6 +373,7 @@ impl Default for VoiceConfig {
             stt_model_path,
             cohere_vietnamese: false,
             romanian_speech: false,
+            whisper_language: "auto".into(),
             vad_model_path,
             steer_word_stride: 3,
             vad_silence_ms: 780,
@@ -454,7 +460,7 @@ impl SpeechModel {
             Self::Moonshine => "English",
             Self::GigaAm => "Russian + English",
             Self::Qwen3Asr => "Indonesian + English",
-            Self::WhisperUrdu => "Urdu",
+            Self::WhisperUrdu => "Hindi, Hinglish, Urdu and more",
             Self::ParakeetUltra => "Romanian + 24 languages",
         }
     }
@@ -465,7 +471,7 @@ impl SpeechModel {
             Self::Moonshine => "Moonshine Medium (English)",
             Self::GigaAm => "GigaAM v4 (Russian + English)",
             Self::Qwen3Asr => "Qwen3-ASR (Indonesian + English)",
-            Self::WhisperUrdu => "Whisper Small (Urdu)",
+            Self::WhisperUrdu => "Whisper Small · Multilingual",
             Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
         }
     }
@@ -476,7 +482,7 @@ impl SpeechModel {
             Self::Moonshine => "Moonshine (EN)",
             Self::GigaAm => "GigaAM (RU+EN)",
             Self::Qwen3Asr => "Qwen3 (ID+EN)",
-            Self::WhisperUrdu => "Urdu (PK)",
+            Self::WhisperUrdu => "Multilingual",
             Self::ParakeetUltra => "Parakeet (25 lang)",
         }
     }
