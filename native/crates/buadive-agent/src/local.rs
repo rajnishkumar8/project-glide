@@ -164,7 +164,19 @@ fn is_self_app_alias(name: &str) -> bool {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    matches!(compact.as_str(), "buadive" | "buadiveexe" | "buadivecomputer")
+    matches!(
+        compact.as_str(),
+        "projectglide"
+            | "projectglideexe"
+            | "projectglidenative"
+            | "glidenative"
+            | "glidenativeexe"
+            | "glide"
+            | "glideexe"
+            | "buadive"
+            | "buadiveexe"
+            | "buadivecomputer"
+    )
 }
 
 /// Instant target-return / tab-switch resolver for `"go back to whatsapp"`, `"return to youtube"`,
