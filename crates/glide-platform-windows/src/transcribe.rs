@@ -41,7 +41,8 @@ extern "C" fn abort_from_stop(user_data: *mut c_void) -> bool {
     unsafe { (&*(user_data as *const Stop)).cancelled() }
 }
 
-/// Discovers `.gguf` speech models from Handy first, then Glide's own model folders.
+/// Discovers `.gguf` speech models from Handy, the shared Hugging Face cache
+/// (used by Handy v0.10.3+), and Glide's own model folders.
 pub fn discover_models() -> Vec<SpeechModelInfo> {
     let mut all = Vec::new();
     if let Some(appdata) = std::env::var_os("APPDATA") {
@@ -50,8 +51,24 @@ pub fn discover_models() -> Vec<SpeechModelInfo> {
             &base.join("com.pais.handy").join("models"),
             "Handy",
         ));
+    }
+    if let Some(hf_home) = std::env::var_os("HF_HOME") {
         all.extend(scan_gguf_dir(
-            &base.join("ProjectGlide").join("models"),
+            &PathBuf::from(hf_home).join("hub"),
+            "Handy / HF cache",
+        ));
+    } else if let Some(profile) = std::env::var_os("USERPROFILE") {
+        all.extend(scan_gguf_dir(
+            &PathBuf::from(profile)
+                .join(".cache")
+                .join("huggingface")
+                .join("hub"),
+            "Handy / HF cache",
+        ));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        all.extend(scan_gguf_dir(
+            &PathBuf::from(appdata).join("ProjectGlide").join("models"),
             "Glide",
         ));
     }
