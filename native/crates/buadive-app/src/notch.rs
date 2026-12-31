@@ -35,6 +35,8 @@ use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Windo
 const IDLE_W: i32 = 280;
 pub(crate) static SETTINGS_REQUEST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+mod quick;
 const FLOATING_GAP: f32 = 10.0;
 const IDLE_H: i32 = 42;
 const COMPACT_W: i32 = 342;
@@ -621,10 +623,11 @@ fn tick_notch_animation(hwnd: Window) {
         #[cfg(unix)]
         update_caption(st);
         let live = live_status(st);
-        if live.running
+        if (live.running || crate::gemini_live::active())
             && !buadive_cursor::is_synthetic_escape_active()
             && escape_down()
         {
+            crate::gemini_live::stop();
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
@@ -849,6 +852,13 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
+        #[cfg(windows)]
+        let frame = if st.expanded || !compact {
+            quick::close();
+            frame
+        } else {
+            quick::attach(frame, st.scale, &st.shared.config.read())
+        };
         present(hwnd, &frame, st.scale, rows.floating);
     }
 }
@@ -2027,9 +2037,15 @@ pub fn preview(path: &str) -> Result<()> {
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
     let idle = NotchRows { compact: true, listening: false, output: "", ..rows };
-    paint_notch(0., 0., 1.5, &levels, &idle, None, None, false, false, false,
-        regular, bold).ok_or_else(|| anyhow!("Could not paint idle bar"))?
-        .save_png(format!("{stem}-idle.png"))?;
+    let bar = paint_notch(0., 0., 1.5, &levels, &idle, None, None, false, false, false,
+        regular, bold).ok_or_else(|| anyhow!("Could not paint idle bar"))?;
+    bar.save_png(format!("{stem}-idle.png"))?;
+    #[cfg(windows)]
+    {
+        quick::paint(&bar, 1.5, &AppConfig::default(), 1)
+            .ok_or_else(|| anyhow!("Could not render settings"))?
+            .save_png(format!("{stem}-settings.png"))?;
+    }
     let compact_samples = [
         (
             "compact-speaking",
