@@ -1,5 +1,7 @@
 //! Platform-neutral action, session and provider contracts.
 pub mod provider;
+pub mod input;
+pub mod agent;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,29 +13,35 @@ pub enum App { Notepad, Calculator }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WindowInfo { pub title: String, pub process_id: u32, pub bounds: [i32; 4] }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action { InspectForeground, ListWindows, Annotate(String), OpenApp(App) }
+pub enum Action { InspectForeground, ListWindows, Annotate(String), OpenApp(App), Input(input::Request) }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Outcome { Foreground(Option<WindowInfo>), Windows(Vec<WindowInfo>), AppStarted { process_id: u32 }, AnnotationShown }
+pub enum Outcome { Foreground(Option<WindowInfo>), Windows(Vec<WindowInfo>), AppStarted { process_id: u32 }, AnnotationShown, Applied }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriverError { Unsupported, Os(String) }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rejection { NoSession, StaleSession, ModeDenied, InvalidAction, Driver(DriverError) }
 
 /// Drivers must implement bounded, synchronous dispatch, and must not perform
-/// additional I/O after returning. Longer operations need a future cancellable API.
-pub trait PlatformDriver { fn dispatch(&mut self, action: &Action) -> Result<Outcome, DriverError>; }
+/// additional I/O after returning. Input adapters must check Stop between samples and release held input.
+pub trait PlatformDriver {
+    fn input(&mut self, _: &input::Request, _: &input::Stop) -> Result<Outcome, DriverError> {
+        Err(DriverError::Unsupported)
+    }
+    fn dispatch(&mut self, action: &Action) -> Result<Outcome, DriverError>; }
 
 #[derive(Debug)]
-struct State { generation: u64, mode: Option<Mode> }
+struct State { stop: input::Stop, generation: u64, mode: Option<Mode> }
 #[derive(Clone, Debug)]
 pub struct Engine(Arc<Mutex<State>>);
 impl Default for Engine {
-    fn default() -> Self { Self(Arc::new(Mutex::new(State { generation: 0, mode: None }))) }
+    fn default() -> Self { Self(Arc::new(Mutex::new(State { stop: input::Stop::default(), generation: 0, mode: None }))) }
 }
 impl Engine {
     pub fn begin(&self, mode: Mode) -> Session {
         let mut state = self.0.lock().expect("session lock poisoned");
         state.generation = state.generation.checked_add(1).expect("generation exhausted");
+        state.stop.cancel();
+        state.stop = input::Stop::default();
         state.mode = Some(mode);
         Session(state.generation)
     }
@@ -42,6 +50,7 @@ impl Engine {
     pub fn stop(&self) {
         let mut state = self.0.lock().expect("session lock poisoned");
         state.generation = state.generation.checked_add(1).expect("generation exhausted");
+        state.stop.cancel();
         state.mode = None;
     }
     fn authorize(state: &State, token: Session, action: &Action) -> Result<(), Rejection> {
@@ -52,15 +61,22 @@ impl Engine {
             Action::Annotate(_) if mode == Mode::Observe => Err(Rejection::ModeDenied),
             Action::Annotate(text) if text.trim().is_empty() || text.len() > 4096 => Err(Rejection::InvalidAction),
             Action::Annotate(_) => Ok(()),
+            Action::Input(_) if mode != Mode::Agent => Err(Rejection::ModeDenied),
+            Action::Input(request) if !request.valid() => Err(Rejection::InvalidAction),
+            Action::Input(_) => Ok(()),
             Action::OpenApp(_) if mode != Mode::Agent => Err(Rejection::ModeDenied),
             Action::OpenApp(_) => Ok(()),
         }
     }
     pub fn dispatch(&self, token: Session, action: &Action, driver: &mut dyn PlatformDriver) -> Result<Outcome, Rejection> {
-        // Hold the gate across this bounded dispatch. Stop/new session cannot
-        // acknowledge while an earlier action is still crossing the boundary.
+        // Only bounded legacy operations hold the gate. Input uses a per-generation stop flag.
         let state = self.0.lock().expect("session lock poisoned");
         Self::authorize(&state, token, action)?;
+        if let Action::Input(request) = action {
+            let stop = state.stop.clone();
+            drop(state);
+            return driver.input(request, &stop).map_err(Rejection::Driver);
+        }
         driver.dispatch(action).map_err(Rejection::Driver)
     }
 }

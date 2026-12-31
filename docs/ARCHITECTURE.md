@@ -24,7 +24,7 @@ These are candidate interfaces, subject to compatibility testing. macOS permissi
 
 ## Execution and interruption
 
-The current synchronous driver contract serializes bounded actions against session changes. Stop invalidates prior tokens after the active dispatch returns; it does not undo completed effects. The next milestone must add local interrupt signalling, cancellable long-running actions, a priority stop path, and measured latency under load. Network stalls must never block local stop.
+The [agent loop](AGENT.md) separates provider proposals, user review, platform execution and local outcome checks. Short legacy calls serialize against session changes. Input dispatch releases the session mutex and checks a per-generation cancellation flag. Windows also observes low-level input and foreground events on a dedicated hook thread. Held input is released on early return. Completed effects cannot be revoked. Physical interruption latency remains a release gate.
 
 ## Low-resource design
 
