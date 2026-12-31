@@ -15,6 +15,8 @@ try {
     $identity = & $app --version
     if ($identity -ne 'glide-native 0.6.0-preview') { throw "Unexpected identity $identity" }
     if ($LASTEXITCODE) { throw 'App failed' }
+    & $app snap --tab notch --out "$PWD\dist\bar.png"
+    if ($LASTEXITCODE -or !(Test-Path dist\bar-idle.png)) { throw 'Bar rendering failed' }
     $probe = Start-Process $app 'mcp --http 127.0.0.1:8787' -PassThru -RedirectStandardError "$PWD\mcp.log"
     if (!$probe.WaitForExit(5000)) { $probe.Kill(); throw 'HTTP server did not refuse startup' }
     if (!$probe.ExitCode -or !(Select-String -Path mcp.log -SimpleMatch 'HTTP MCP disabled')) { throw 'Unexpected MCP result' }

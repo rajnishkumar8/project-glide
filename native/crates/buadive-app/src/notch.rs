@@ -2026,6 +2026,10 @@ pub fn preview(path: &str) -> Result<()> {
 
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
+    let idle = NotchRows { compact: true, listening: false, output: "", ..rows };
+    paint_notch(0., 0., 1.5, &levels, &idle, None, None, false, false, false,
+        regular, bold).ok_or_else(|| anyhow!("Could not paint idle bar"))?
+        .save_png(format!("{stem}-idle.png"))?;
     let compact_samples = [
         (
             "compact-speaking",
