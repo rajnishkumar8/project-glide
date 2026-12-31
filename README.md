@@ -1,56 +1,39 @@
 # Project Glide
 
-**Working name.** A lightweight, Windows-first desktop AI agent in Rust, with macOS and Linux planned. Early development under the MIT license.
-
-## Product goals
-- Voice and text interaction, locally enforced stop and user takeover.
-- Native, explicitly authorized computer actions.
-- Session-scoped screen awareness and original visual annotations.
-- Bring-your-own-key hosted APIs (open-weight and proprietary), and optional self-hosted endpoints.
-- Free-tier-first configuration; never silently fall back to paid API usage.
-- No mandatory large model downloads, central backend or bundled API secrets.
-
-## Architecture
-
-The Cargo workspace separates operating-system-neutral logic from native adapters:
-
-| Component | Responsibility |
-| --- | --- |
-| glide-core | Session lifecycle, action contracts, execution gate and model pricing policy |
-| glide-platform-windows | Native Win32 driver |
-| glide-cli | Developer entry point; selects the platform adapter |
-
-Future macOS and Linux adapters will implement the same core contract. See [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
-
-## Current status
-
-Version 0.2.0 contains source code for window discovery and allowlisted Notepad/Calculator launch on Windows, plus portable session and provider-policy unit tests. Native execution and tests have not yet been compiled or verified. Voice, network providers, overlays and general desktop automation are planned, not implemented.
-
-## Development
-
-Install stable Rust (MSVC host on Windows) and the C++ build tools with Windows SDK. No full Visual Studio IDE or local LLM is required.
-
-```powershell
-cargo test --workspace
-cargo build --workspace
-cargo run -- watch
-cargo run -- inspect
-cargo run -- windows
-cargo run -- open notepad
-```
-
-The last three commands inspect the active window, list visible window titles, or explicitly open Notepad, respectively. On macOS and Linux the portable core can be built and tested, but native actions are not implemented yet.
+A Windows-first desktop assistant written in Rust. Early preview under the MIT license.
 
 ## Try the Windows preview
 
-After a successful main build, open [Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml), select the run, and download the glide-windows-x64 artifact within seven days. Extract it and run the following in PowerShell from the extracted folder.
+1. Sign in to GitHub and open [Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml). Choose a successful main build from the desktop packaging change onward.
+2. Download **glide-windows-x64** under Artifacts within seven days. Extract the ZIP and open **glide.exe**. The preview is unsigned. The separate **glide-cli.exe** is for terminal use.
+3. Choose a provider and enter its exact model ID. Each request contains only the current prompt, without chat history or automatic desktop context.
 
-```powershell
-.\glide-cli.exe watch
+| Provider | Setup |
+| --- | --- |
+| Ollama | Run Ollama on 127.0.0.1:11434 and select an installed local text model. Glide does not install models. |
+| OpenAI or Groq | Use your own API key and a model that supports chat completions. Confirm possible charges for each send. Check pricing with your provider. |
+
+Glide keeps the key in memory and clears the key field when you switch providers or press Clear. It does not save credentials to disk. There is no automatic provider retry. Stop or Escape in the main window discards pending results and stops active speech. A submitted provider request may still finish and incur charges. Closing the pinned guide only dismisses that window.
+
+## Desktop controls
+
+- **Dictate** uses Windows speech recognition for one utterance. Review the text before sending. **Read aloud** speaks up to 3,000 characters. Both require Windows PowerShell and compatible installed Windows speech components. Dictation also needs microphone access.
+- **Pin above other windows** shows a movable guide. Keep private answers and window titles out of screen shares.
+- **List windows locally** displays visible window titles. The two launch buttons explicitly request Notepad or Calculator through the Windows driver. Model output is displayed as text and cannot launch programs.
+
+Native window operations and speech are Windows-only. Continuous voice conversation, global interruption, screen capture, OCR, click-through annotations and autonomous workflows remain on the [roadmap](docs/ROADMAP.md).
+
+## Development
+
+The [architecture](docs/ARCHITECTURE.md) separates portable session and pricing rules in glide-core from the Win32 adapter in glide-platform-windows. The glide-cli package provides the desktop and terminal entry points. GitHub Actions checks Windows, macOS and Linux. Local development requires stable Rust and the platform build tools.
+
+```sh
+cargo test --workspace
+cargo run --bin glide
+cargo run --bin glide-cli -- watch
+cargo run --bin glide-cli -- inspect
+cargo run --bin glide-cli -- windows
+cargo run --bin glide-cli -- open notepad
 ```
 
-Switch windows, then return to the terminal and press Enter. This displays window titles locally, which may expose private information in terminal recordings. It does not record audio or contact a provider. The preview executable is unsigned.
-
-## Provider selection
-
-Each task has its own ordered list of allowed account IDs. A single ID pins the task to one account. Multiple IDs enable explicit fallback. The router checks availability, all required capabilities and the cost policy. Self-hosted connections can incur infrastructure charges. The routing library currently works with supplied metadata only. Live provider requests and account setup are still in development.
+The watch command prints foreground window titles locally until you press Enter. Avoid recording sensitive titles.
