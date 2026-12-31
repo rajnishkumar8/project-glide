@@ -31,3 +31,7 @@ Run `cargo test --locked --workspace` on each runner. Record the commit, OS, dis
 | 7 Portability | On real macOS and Linux hosts validate text and overlay with 10 runs per OS. Require clear unsupported states until native adapters pass stages 1–5 independently. |
 
 The queue unit test measures synchronous cancellation only. It cannot establish physical input latency. Hosted CI does not establish a 4 GB minimum, desktop usability or parity with another product.
+
+### Windows workbench evidence
+
+The offline workspace suite passed 28 tests with six opt-in tests skipped. In separate interactive runs, offline_document found “Quarterly forecast approved” on the second view in 1.91 s. live_opencode received a foreground check from Muse Ember 1.1 Free Max in 3.17 s and observed Missing for “Budget”. These single runs cover local search and a read-only provider decision. Multi-step desktop qualification remains open.

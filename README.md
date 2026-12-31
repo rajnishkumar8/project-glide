@@ -1,51 +1,77 @@
-# Project Glide
+# Glide
 
-Windows-first Rust assistant, MIT licensed. **Development preview.** The 4 GB target, physical stop latency and real-device workflows are [open acceptance gates](docs/ACCEPTANCE.md).
+**A Windows desktop agent with local execution and a choice of AI providers.**
 
-## Try the desktop
+[![Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml/badge.svg?branch=feature%2Fwindows-workbench)](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml) · [MIT license](LICENSE) · [Architecture](docs/ARCHITECTURE.md) · [Test evidence](docs/ACCEPTANCE.md) · [Roadmap](docs/ROADMAP.md)
 
-Download **glide-Windows-X64** from a successful [Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml) run for this revision. Extract both executables together and open glide.exe. Preview builds are unsigned. Linux and macOS support text and guidance only. Tag pushes matching `v*` build three archives with checksums and create a draft after all runners pass. No release is published automatically.
+Glide can search a document that’s already open, check window titles, inspect the focused control and operate supported Windows apps. Routine commands run on your computer. For other requests, a model can propose one action at a time. Glide displays the action for review and checks its result locally.
 
-## Connections
+## Start on Windows
 
-Choose a primary service and enter its exact model ID. No model download is required.
+Download **glide-Windows-X64** from a successful [build](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml). Extract both executables to the same directory and open **glide.exe**. Builds are unsigned. No Python, Rust, API key or model download is needed for local commands.
 
-- OpenAI and Groq use session API keys. Ollama is optional and expects a server on 127.0.0.1:11434.
-- Custom accepts a full OpenAI-compatible chat completions HTTPS URL or loopback HTTP URL, with an optional key. Check the destination before sending. Changing the URL clears its key.
-- Select **Include when using other services** to compare concurrent replies. Every listed service receives the same prompt. Confirm possible charges per send. Desktop planning uses one provider and includes the tool contract and task history.
-- Keys remain in memory across provider changes. Clear or Reset all removes the configuration. Submitted requests can still complete and incur charges. No automatic retry, screen attachment, transcript upload or conversation history. Dictated text becomes part of the prompt when you send.
+### Try a document search
 
-## Windows controls
+1. Open a document in a vertically scrollable editor. Put the cursor in the document.
+2. In Glide, enable **Desktop agent** and enter `find on screen: invoice`. Replace invoice with your phrase.
+3. Select **Run locally**. Switch back to the document within three seconds.
+4. Glide uses Windows OCR to check the visible area. After a miss it scrolls one page through UI Automation and checks again. It stops on a match, a failed check or after four views. The document stays at its last position.
 
-**Plan a desktop task** asks a selected model for one action at a time. Review the purpose, operation and checks. Switch to the intended window within three seconds of approval. Each subsequent request includes the goal, prior proposals and outcome labels. Local Ollama follow-up is optional. Hosted requests require a fresh send. See [agent operation and limitations](docs/AGENT.md).
+OCR needs a supported recognition language. The visible window rectangle may include overlapping content. Search requires a focused control that exposes measurable vertical scrolling. Use **Stop** or Escape to cancel.
 
-The agent can check window titles, focused UI Automation metadata and local OCR, scroll a focused accessible container, verify Notepad or Calculator launches, and execute reviewed paths on a fresh blank Paint canvas. OCR reads the visible foreground rectangle including overlaps, requires an installed language and accepts up to 4096 pixels per side. Review sensitive predicates carefully. The model can learn whether a phrase was found.
+| Type this in Desktop agent | Local behavior |
+| --- | --- |
+| `open notepad` or `open calculator` | Check the foreground process and request a launch if necessary |
+| `read active window` | Read visible text with Windows OCR |
+| `inspect focus` | Get the focused control’s role and label |
+| `scroll down` or `scroll up` | Move one page and verify direction |
+| `list windows` | List visible window titles |
 
-**Dictate** uses one Windows speech utterance. **Live dictation** restarts recognition after each successful utterance until stopped or timed out. It can miss speech during restarts. Both need Windows PowerShell, installed speech support and microphone access. Read aloud speaks up to 3,000 characters.
+## Connect a model
 
-**Stop** or Escape drops queued actions and pending results, dismisses the guide and terminates speech. Scoped pointer and scrolling sessions also cancel on physical input or foreground change. Legacy operations poll Escape and dispatched work can finish. Closing the guide dismisses only the guide.
+Open **Connections** to select a provider. Requests use the selected account’s quota. There is no automatic paid fallback.
 
-## Codex and OpenCode
+| Connection | Setup |
+| --- | --- |
+| OpenCode | Default when the Windows npm CLI is detected. Choose a listed `opencode/*-free` or `opencode-go/*` model. The CLI owns authentication and may retain archived sessions. |
+| Codex | Sign in through the official CLI with ChatGPT. Glide checks the login before starting an ephemeral read-only request. |
+| Ollama | Enter a model ID for the local service at 127.0.0.1:11434. |
+| OpenAI or Groq | Enter a model ID and session API key. Confirm potential charges per send. |
+| Custom | Use an OpenAI-compatible chat completions URL with HTTPS or loopback HTTP. |
 
-Glide provides a local Windows MCP server. Use the client's own authorized account and billing. Glide never reads its subscription credentials. The integration is inbound only. It exposes one tool, `propose_desktop_plan`, which opens a separate review window without executing steps or returning desktop data. Keep glide.exe beside glide-cli.exe. Client interoperability still needs a live test.
+Set `GLIDE_OPENCODE` or `GLIDE_CODEX` to an absolute executable path for nonstandard installations. The CLI integrations start a new process per request. Response time and usage limits depend on the provider.
+
+**Desktop agent** sends the goal and compact step history to one provider. Review predicates carefully. A check result reveals whether a phrase was found. Raw screenshots, OCR text and window lists stay local. **Chat** with Desktop agent unchecked can compare multiple selected services. Dictation uses Windows speech recognition and requires review before sending.
+
+## Scope
+
+This is a development build. The agent supports a bounded set of tools, including verified scrolling and reviewed Paint strokes on a fresh blank canvas. It cannot operate arbitrary applications, submit forms, or handle unrestricted file operations. Model completion is a proposal. A successful individual step does not prove a whole goal was achieved.
+
+Windows has the native adapter. Linux and macOS builds support text and guidance. The 4 GB target, physical interruption latency, streaming voice, and cross-application workflow reliability remain [open verification gates](docs/ACCEPTANCE.md).
+
+## Development
+
+```sh
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets
+cargo build --locked --release --workspace
+cargo run --locked --bin glide
+```
+
+| Area | Responsibility |
+| --- | --- |
+| [Core](crates/glide-core/src) | Task history, typed decisions, validation, risk and cancellation |
+| [Windows](crates/glide-platform-windows/src) | Native input, UI Automation, capture, overlays and verification |
+| [Desktop and CLI](crates/glide-cli) | Review UI, local commands, provider connections and MCP |
+
+Read the [agent guide](docs/AGENT.md) for opt-in integration tests and [contribution guide](CONTRIBUTING.md) for change requirements. Report sensitive issues using the [security policy](SECURITY.md).
+
+## MCP review handoff
+
+Glide provides a local Windows MCP server. Use the client's own authorized account and billing. Glide never reads its subscription credentials. The MCP server accepts inbound proposals only. It exposes one tool, `propose_desktop_plan`, which opens a separate review window without executing steps or returning desktop data. Keep glide.exe beside glide-cli.exe. Client interoperability still needs a live test.
 
 For [Codex](https://developers.openai.com/codex/mcp/) register the local command with `codex mcp add glide -- C:/Glide/glide-cli.exe mcp`. For [OpenCode](https://opencode.ai/docs/mcp-servers/) merge this entry into your configuration, adjusting the installation path.
 
 ```json
 {"mcp":{"glide":{"type":"local","command":["C:/Glide/glide-cli.exe","mcp"],"enabled":true}}}
 ```
-
-## Development
-
-The [architecture](docs/ARCHITECTURE.md) separates portable session and pricing rules in glide-core from the Win32 adapter in glide-platform-windows. The glide-cli package provides the desktop and terminal entry points. GitHub Actions checks Windows, macOS and Linux. Local development requires stable Rust and the platform build tools.
-
-```sh
-cargo test --workspace
-cargo run --bin glide
-cargo run --bin glide-cli -- watch
-cargo run --bin glide-cli -- inspect
-cargo run --bin glide-cli -- windows
-cargo run --bin glide-cli -- open notepad
-```
-
-The watch command prints foreground window titles locally until you press Enter. Avoid recording sensitive titles.

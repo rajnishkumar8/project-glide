@@ -1,16 +1,23 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod codex;
+#[cfg(windows)]
+mod local;
 mod plan;
+#[cfg(all(test, windows))]
+mod subscription_test;
 use eframe::egui;
 use glide_core::agent::{Decision, Evidence, Task, Tool};
 use glide_core::provider::*;
 use serde_json::{json, Value};
 use std::{io::Read, sync::mpsc, time::Duration};
 
-const SERVICES: [(&str, &str); 4] = [
+const SERVICES: [(&str, &str); 6] = [
     ("Ollama", "http://127.0.0.1:11434/v1/chat/completions"),
     ("OpenAI", "https://api.openai.com/v1/chat/completions"),
     ("Groq", "https://api.groq.com/openai/v1/chat/completions"),
     ("Custom", ""),
+    ("Codex · ChatGPT", ""),
+    ("OpenCode", ""),
 ];
 
 #[derive(Default, Clone)]
@@ -176,7 +183,9 @@ mod speech {
 #[derive(Default)]
 struct Glide {
     service: usize,
-    accounts: [Account; 4],
+    accounts: [Account; 6],
+    cancel: glide_core::input::Stop,
+    since: Option<std::time::Instant>,
     paid: bool,
     config: bool,
     planning: bool,
@@ -198,6 +207,8 @@ struct Glide {
 
 impl Glide {
     fn stop(&mut self) {
+        self.cancel.cancel();
+        self.since = None;
         self.pending.clear();
         self.task = Task::default();
         self.local_followup = false;
@@ -219,11 +230,16 @@ impl Glide {
     }
 
     fn recipients(&self) -> Vec<usize> {
+        if self.service >= 4 {
+            return vec![self.service];
+        }
         (0..4)
             .filter(|&i| i == self.service || self.accounts[i].selected)
             .collect()
     }
     fn send(&mut self) {
+        self.cancel = glide_core::input::Stop::default();
+        self.since = Some(std::time::Instant::now());
         if self.task.goal() != self.prompt || !self.planning {
             self.task.reset(&self.prompt);
         }
@@ -247,8 +263,15 @@ impl Glide {
             };
             let (tx, rx) = mpsc::channel();
             self.pending.push((SERVICES[i].0, rx));
+            let cancel = self.cancel.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(ask(client, model, prompt, paid));
+                let _ = tx.send(if i == 5 {
+                    codex::opencode(&model, &prompt, &cancel)
+                } else if i == 4 {
+                    codex::request(&prompt, &cancel)
+                } else {
+                    ask(client, model, prompt, paid)
+                });
             });
         }
         self.status = "Waiting for a reply…".into();
@@ -263,6 +286,7 @@ impl Glide {
                 }
                 Err(_) => Err("Request interrupted".into()),
             };
+            self.since = None;
             self.status = "Reply received".into();
             if self.planning {
                 match reply.and_then(|text| plan::decide(&self.task, &text)) {
@@ -347,12 +371,13 @@ impl Glide {
         self.overlay = false;
         self.run = Some(Run {
             decision: None,
+            local: false,
             stop: glide_core::input::Stop::default(),
             steps: steps.into(),
             next: std::time::Instant::now() + Duration::from_secs(3),
             active: None,
         });
-        self.status = "Switch windows now · Starting in 3 seconds".into();
+        self.status = "Switch to the target window · Starting in 3 seconds".into();
     }
     #[cfg(windows)]
     fn tick(&mut self) {
@@ -372,10 +397,14 @@ impl Glide {
                             return;
                         }
                         self.answer = format!("{}\n{}\n{}", self.answer, evidence.label(), text);
-                        self.status =
+                        self.status = if run.local {
+                            "Local action finished".into()
+                        } else {
                             "Outcome recorded locally. Request the next action or change the goal."
-                                .into();
-                        if self.local_followup
+                                .into()
+                        };
+                        if !run.local
+                            && self.local_followup
                             && self.recipients() == [0]
                             && evidence != Evidence::Failed
                         {
@@ -403,6 +432,14 @@ impl Glide {
                 }
             }
         }
+        if run.active.is_none() && !run.steps.is_empty() {
+            self.status = format!(
+                "Focus the target window    ·    {:.1} s",
+                run.next
+                    .saturating_duration_since(std::time::Instant::now())
+                    .as_secs_f32()
+            );
+        }
         if run.active.is_none() && std::time::Instant::now() >= run.next {
             let Some(step) = run.steps.pop_front() else {
                 self.status = "Finished locally".into();
@@ -414,9 +451,14 @@ impl Glide {
             run.active = Some(rx);
             let stop = run.stop.clone();
             let decision = run.decision.clone();
+            let local = run.local;
             std::thread::spawn(move || {
                 let result = if let Some(d) = decision {
-                    plan::perform(&d, stop)
+                    if local {
+                        local::run(&d, stop)
+                    } else {
+                        plan::perform(&d, stop)
+                    }
                 } else if stop.cancelled() {
                     Err("Stopped".into())
                 } else {
@@ -437,6 +479,7 @@ impl Drop for Run {
 #[cfg(windows)]
 struct Run {
     decision: Option<Decision>,
+    local: bool,
     stop: glide_core::input::Stop,
     steps: std::collections::VecDeque<String>,
     next: std::time::Instant,
@@ -449,9 +492,9 @@ impl Drop for Glide {
 }
 
 use egui::{Color32 as Color, Frame, RichText as Text};
-const INK: Color = Color::from_rgb(23, 42, 76);
-const BLUE: Color = Color::from_rgb(40, 83, 206);
-const PAPER: Color = Color::from_rgb(241, 245, 252);
+const INK: Color = Color::from_rgb(18, 34, 44);
+const BLUE: Color = Color::from_rgb(0, 111, 100);
+const PAPER: Color = Color::from_rgb(241, 246, 244);
 fn primary(label: &str) -> egui::Button<'_> {
     egui::Button::new(Text::new(label).color(Color::WHITE).strong())
         .fill(BLUE)
@@ -471,6 +514,22 @@ impl Glide {
                     }
                 }
             });
+            if self.service == 5 {
+                ui.label("OpenCode CLI   /   Uses your existing connection");
+                ui.text_edit_singleline(&mut self.accounts[5].model);
+                ui.small("Enter an opencode-go/model or opencode/*-free ID from opencode models. No automatic fallback. OpenCode may retain session history.");
+                if ui.button("Back to workspace").clicked() {
+                    self.config = false;
+                }
+                return;
+            }
+            if self.service == 4 {
+                ui.label("Uses the official Codex CLI and your ChatGPT allowance. Each request runs in a fresh read-only session. No API key fallback.");
+                if ui.button("Back to workspace").clicked() {
+                    self.config = false;
+                }
+                return;
+            }
             let a = &mut self.accounts[self.service];
             if self.service == 3
                 && ui
@@ -518,17 +577,9 @@ impl Glide {
     }
     fn composer(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.label(
-                Text::new("What should we do?")
-                    .size(24.)
-                    .strong()
-                    .color(INK),
-            );
+            ui.label(Text::new("What’s the goal?").size(24.).strong().color(INK));
             #[cfg(windows)]
-            if ui
-                .checkbox(&mut self.planning, "Plan a desktop task")
-                .changed()
-            {
+            if ui.checkbox(&mut self.planning, "Desktop agent").changed() {
                 self.proposal.clear();
                 self.next_action = None;
             }
@@ -542,35 +593,67 @@ impl Glide {
                     .add(
                         egui::TextEdit::multiline(&mut self.prompt)
                             .frame(false)
-                            .desired_rows(4)
+                            .desired_rows(3)
                             .desired_width(f32::INFINITY)
-                            .hint_text("Type an instruction or dictate it…"),
+                            .hint_text("Describe a task or dictate an instruction…"),
                     )
                     .changed()
                 {
-                    self.proposal.clear(); self.next_action=None;
+                    self.proposal.clear();
+                    self.next_action = None;
                 }
                 ui.separator();
+                #[cfg(windows)]
+                if self.planning {
+                    if self.prompt.trim().is_empty(){ui.small("Try  scroll down  or  find on screen: invoice");}
+                    if let Some(d)=local::parse(&self.prompt){
+                      ui.strong("Local action   /   No model request");
+                      if matches!(&d.action,Tool::Ocr{contains} if !contains.is_empty()){
+                       ui.label("Reads the visible window and scrolls down up to three pages. Switch to the document within 3 seconds.");
+                      }
+                      ui.horizontal(|ui|{
+                        if ui.add(primary("Run locally")).clicked(){
+                         self.task.reset(&self.prompt);
+                         self.start(vec![d.action.name().into()]);
+                         if let Some(run)=&mut self.run{run.local=true;run.decision=Some(d);}
+                        }
+                        if ui.button("Clear").clicked(){self.prompt.clear();}
+                      });
+                      return;
+                    }
+                }
                 let ids = self.recipients();
                 let names = ids
                     .iter()
                     .map(|&i| SERVICES[i].0)
                     .collect::<Vec<_>>()
                     .join(" + ");
-                if ui.link(format!("Send to {names}")).clicked() {
+                if ui.link(format!("{names}    /    Change")).clicked() {
                     self.config = true;
                 }
-                let hosted = ids.iter().any(|&i| i != 0);
+                let hosted = ids.iter().any(|&i| (1..=3).contains(&i));
                 if ids.contains(&3) {
                     ui.label(format!(
                         "Custom destination · {}",
                         self.accounts[3].endpoint
                     ));
                 }
+                if ids == [5] {
+                    ui.small(format!("{} · Uses your OpenCode account", self.accounts[5].model));
+                }
+                if ids == [4] {
+                    ui.small("Uses ChatGPT quota only when you request a response.");
+                }
                 if hosted {
                     ui.checkbox(&mut self.paid, "Allow possible charges for this send");
                 }
                 let ready = ids.iter().all(|&i| {
+                    if i == 5 {
+                        return codex::opencode_path().is_some() && codex::allowed(self.accounts[5].model.trim());
+                    }
+                    if i == 4 {
+                        return codex::executable().is_some();
+                    }
                     let a = &self.accounts[i];
                     !a.model.trim().is_empty()
                         && match i {
@@ -580,11 +663,26 @@ impl Glide {
                         }
                 });
                 if self.planning {
-                    ui.label("Each request includes the goal, previous proposals and check results. Window titles, OCR output and pixels stay local.");
-                    if ids==[0]{ui.checkbox(&mut self.local_followup,"Ask Ollama for the next proposal after each reviewed action");}
-                    if !self.task.history().is_empty(){
-                        for (d,outcome) in self.task.history(){ui.label(format!("{} · {} · {}",d.action.name(),d.purpose,outcome.label()));}
-                        if ui.button("Forget task history").clicked(){self.task=Task::default();self.next_action=None;}
+                    ui.label("Shares your goal and step outcomes. Screen text stays local.");
+                    if ids == [0] {
+                        ui.checkbox(
+                            &mut self.local_followup,
+                            "Ask Ollama for the next proposal after each reviewed action",
+                        );
+                    }
+                    if !self.task.history().is_empty() {
+                        for (d, outcome) in self.task.history() {
+                            ui.label(format!(
+                                "{} · {} · {}",
+                                d.action.name(),
+                                d.purpose,
+                                outcome.label()
+                            ));
+                        }
+                        if ui.button("Forget task history").clicked() {
+                            self.task = Task::default();
+                            self.next_action = None;
+                        }
                     }
                 }
                 if !ready {
@@ -600,7 +698,11 @@ impl Glide {
                                 && (!hosted || self.paid)
                                 && (!self.planning || ids.len() == 1)
                                 && !self.prompt.trim().is_empty(),
-                            primary(if self.planning { "Request next action" } else { "Send" }),
+                            primary(if self.planning {
+                                "Request next action"
+                            } else {
+                                "Send"
+                            }),
                         )
                         .clicked()
                     {
@@ -609,17 +711,22 @@ impl Glide {
                     #[cfg(windows)]
                     {
                         if ui.button("Dictate").clicked() {
-                            self.proposal.clear(); self.next_action=None;
+                            self.proposal.clear();
+                            self.next_action = None;
                             self.voice(true);
                         }
                         if ui.button("Live dictation").clicked() {
-                            self.proposal.clear(); self.next_action=None;
+                            self.proposal.clear();
+                            self.next_action = None;
                             self.continuous = true;
                             self.voice(true);
                         }
                     }
                     if ui.button("Clear").clicked() {
-                        *self = Self::default();
+                        self.stop();
+                        self.answer.clear();
+                        self.prompt.clear();
+                        self.status.clear();
                     }
                 });
             });
@@ -679,7 +786,13 @@ impl Glide {
                 }
             }
             ui.add_space(5.);
-            ui.strong("On this PC");
+            ui.separator();
+            ui.label(
+                Text::new("LOCAL TOOLS    /    NO MODEL USAGE")
+                    .size(12.)
+                    .strong()
+                    .color(BLUE),
+            );
             ui.horizontal_wrapped(|ui| {
                 for (title, step) in [
                     ("Read active window", "ocr"),
@@ -734,7 +847,7 @@ impl eframe::App for Glide {
                         (vec![p(0., 14.), p(34., 2.), p(12., 19.)], Color::WHITE),
                         (
                             vec![p(12., 22.), p(34., 2.), p(18., 31.)],
-                            Color::from_rgb(98, 211, 240),
+                            Color::from_rgb(75, 222, 179),
                         ),
                     ] {
                         ui.painter().add(egui::Shape::convex_polygon(
@@ -766,6 +879,16 @@ impl eframe::App for Glide {
         egui::TopBottomPanel::bottom("status")
             .frame(Frame::new().fill(Color::WHITE).inner_margin(12))
             .show(ctx, |ui| {
+                if busy {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        if let Some(start) = self.since {
+                            ui.label(format!("{} s", start.elapsed().as_secs()));
+                        }
+                        ui.label(&self.status);
+                    });
+                    return;
+                }
                 ui.label(if self.status.is_empty() {
                     "Ready · Screen and microphone off"
                 } else {
@@ -779,7 +902,12 @@ impl eframe::App for Glide {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_enabled_ui(!busy, |ui| {
                         self.connections(ui);
-                        self.composer(ui);
+                        if self.config {
+                            return;
+                        }
+                        if self.next_action.is_none() && self.proposal.is_empty() {
+                            self.composer(ui);
+                        }
                         #[cfg(windows)]
                         self.local_controls(ui);
                     });
@@ -795,7 +923,7 @@ impl eframe::App for Glide {
                                 self.voice(false);
                             }
                         });
-                        ui.label(&self.answer);
+                        ui.add(egui::Label::new(&self.answer).selectable(true));
                     }
                 });
             });
@@ -824,7 +952,7 @@ impl eframe::App for Glide {
                                 self.overlay = false;
                             }
                             egui::ScrollArea::vertical().show(ui, |ui| {
-                                ui.label(&self.answer);
+                                ui.add(egui::Label::new(&self.answer).selectable(true));
                             });
                         });
                 },
@@ -836,7 +964,7 @@ impl eframe::App for Glide {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([800.0, 720.0])
+            .with_inner_size([640.0, 630.0])
             .with_min_inner_size([490.0, 550.0]),
         ..Default::default()
     };
@@ -851,7 +979,13 @@ fn main() -> eframe::Result<()> {
             });
             Ok(Box::new({
                 let mut app = Glide::default();
-                app.service = 1;
+                app.service = if codex::opencode_path().is_some() {
+                    5
+                } else {
+                    0
+                };
+                app.accounts[5].model = codex::FREE.into();
+                app.planning = cfg!(windows);
                 #[cfg(windows)]
                 if let [flag, steps] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
                     if flag == "--review" {
@@ -872,238 +1006,4 @@ fn main() -> eframe::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn response_limits_and_shape() {
-        assert_eq!(
-            decode(&br#"{"choices":[{"message":{"content":"hello"}}]}"#[..]),
-            Ok("hello".into())
-        );
-        assert!(decode(&b"{}"[..]).is_err());
-        assert!(decode(&b"bad"[..]).is_err());
-        assert_eq!(decode(std::io::repeat(0)), Err("Response too large"));
-    }
-    #[test]
-    fn hosted_routes_require_opt_in() {
-        for service in [1, 2] {
-            let client = Client {
-                endpoint: String::new(),
-                service,
-                key: String::new(),
-            };
-            assert_eq!(
-                ask(client, "demo".into(), "hello".into(), false).unwrap_err(),
-                "Request blocked by routing policy"
-            );
-        }
-    }
-    #[test]
-    fn stop_discards_late_responses() {
-        let (tx, rx) = mpsc::channel();
-        let mut app = Glide::default();
-        app.pending.push(("demo", rx));
-        app.stop();
-        assert!(tx.send(Ok("late".into())).is_err());
-    }
-}
-#[test]
-fn private_endpoints() {
-    assert!(endpoint("http://127.0.0.1:8080/v1/chat/completions").is_ok());
-    for invalid in [
-        "http://example.com",
-        "https://key@example.com",
-        "file:///tmp",
-        "https://host/?token=foo",
-    ] {
-        assert!(endpoint(invalid).is_err());
-    }
-}
-#[test]
-fn comparison_deduplicates() {
-    let mut app = Glide::default();
-    app.accounts[0].selected = true;
-    app.accounts[2].selected = true;
-    assert_eq!(app.recipients(), [0, 2]);
-}
-#[cfg(windows)]
-#[test]
-fn stop_drops_delayed_desktop_work() {
-    let mut app = Glide::default();
-    for _ in 0..100 {
-        app.start(vec!["windows".into(), "foreground".into()]);
-        let signal = app.run.as_ref().unwrap().stop.clone();
-        let started = std::time::Instant::now();
-        app.stop();
-        assert!(signal.cancelled());
-        assert!(started.elapsed() < Duration::from_millis(100));
-        assert!(app.run.is_none());
-    }
-}
-
-#[test]
-fn provider_sees_check_results_and_changes_course_without_desktop_text() {
-    use std::{
-        io::{BufRead, BufReader, Write},
-        net::TcpListener,
-    };
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!(
-        "http://{}/v1/chat/completions",
-        listener.local_addr().unwrap()
-    );
-    let server = std::thread::spawn(move || {
-        for _ in 0..3 {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(4)))
-                .unwrap();
-            let mut reader = BufReader::new(&socket);
-            let mut length = 0;
-            loop {
-                let mut header = String::new();
-                assert!(reader.read_line(&mut header).unwrap() > 0);
-                if header.trim().is_empty() {
-                    break;
-                }
-                if let Some(n) = header.to_lowercase().strip_prefix("content-length:") {
-                    length = n.trim().parse().unwrap()
-                }
-            }
-            let mut bytes = vec![0; length];
-            reader.read_exact(&mut bytes).unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap();
-            let prompt = body["messages"][0]["content"].as_str().unwrap();
-            assert!(!prompt.contains("PRIVATE"));
-            let state: Value =
-                serde_json::from_str(prompt.strip_prefix(plan::INSTRUCTION).unwrap()).unwrap();
-            let action = match state["history"]
-                .as_array()
-                .unwrap()
-                .last()
-                .map(|v| v["result"].as_str().unwrap())
-            {
-                None => json!({"tool":"foreground","contains":"report"}),
-                Some("not found") => json!({"tool":"windows","contains":"report"}),
-                Some("matched") => json!({"tool":"done"}),
-                _ => panic!("unexpected outcome"),
-            };
-            let message = json!({"action":action,"purpose":"Find the report"}).to_string();
-            let data = json!({"choices":[{"message":{"content":message}}]}).to_string();
-            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",data.len(),data).unwrap();
-        }
-    });
-    let mut task = Task::default();
-    task.reset("Is my report open?");
-    for expected in ["foreground", "windows", "done"] {
-        let response = ask(
-            Client {
-                service: 3,
-                key: String::new(),
-                endpoint: url.clone(),
-            },
-            "mock".into(),
-            plan::prompt(&task),
-            true,
-        )
-        .unwrap();
-        let d = plan::decide(&task, &response).unwrap();
-        assert_eq!(d.action.name(), expected);
-        if expected != "done" {
-            let observation = if expected == "foreground" {
-                "PRIVATE"
-            } else {
-                "PRIVATE Report"
-            };
-            let result = d.assess_read(observation);
-            task.record(d, result).unwrap();
-        }
-    }
-    server.join().unwrap();
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "interactive Windows desktop, launches Calculator if needed"]
-fn reviewed_feedback_on_windows() {
-    let mut app = Glide::default();
-    app.planning = true;
-    app.prompt = "Check Calculator and open it if absent".into();
-    app.task.reset(&app.prompt);
-    for _ in 0..3 {
-        // Substitute a deterministic policy only at the provider response boundary.
-        let tool = match app.task.history().last().map(|(_, e)| *e) {
-            None => json!({"tool":"foreground","contains":"Calculator"}),
-            Some(Evidence::Missing | Evidence::Matched) => json!({"tool":"calculator"}),
-            Some(Evidence::Verified) => json!({"tool":"done"}),
-            other => panic!("unexpected evidence {other:?}"),
-        };
-        let (tx, rx) = mpsc::channel();
-        tx.send(Ok(
-            json!({"purpose":"Check Calculator","action":tool}).to_string()
-        ))
-        .unwrap();
-        app.pending.push(("mock", rx));
-        app.poll();
-        assert!(app.run.is_none());
-        if tool["tool"] == "done" {
-            assert!(app.next_action.is_none());
-            assert!(app.status.contains("reports done"));
-            return;
-        }
-        let d = app.next_action.take().unwrap();
-        app.start(vec![d.action.name().to_owned()]);
-        let run = app.run.as_mut().unwrap();
-        run.decision = Some(d);
-        run.next = std::time::Instant::now();
-        let started = std::time::Instant::now();
-        while app.run.is_some() {
-            app.tick();
-            assert!(started.elapsed() < Duration::from_secs(7));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        println!(
-            "{:?}",
-            app.task.history().last().map(|(d, e)| (d.action.name(), e))
-        );
-    }
-    panic!("No supported completion")
-}
-
-#[test]
-fn invalid_or_replayed_proposals_are_denied() {
-    let mut task = Task::default();
-    task.reset("Open a text editor");
-    let proposal = |action: Value| json!({"purpose":"test","action":action}).to_string();
-    for bad in [
-        json!({"tool":"shell"}),
-        json!({"tool":"notepad","args":"x"}),
-        json!({"tool":"done"}),
-        json!({"tool":"paint","paths":[{"color":"Green","points":[[0,0],[1001,0]]}]}),
-    ] {
-        assert!(plan::decide(&task, &proposal(bad)).is_err());
-    }
-    let launch = proposal(json!({"tool":"notepad"}));
-    task.record(plan::decide(&task, &launch).unwrap(), Evidence::Failed)
-        .unwrap();
-    assert!(plan::decide(&task, &launch).is_err());
-    assert!(plan::decide(&task, &proposal(json!({"tool":"done"}))).is_err());
-    task.reset("New instruction");
-    assert!(task.history().is_empty());
-}
-
-#[test]
-fn concurrent_replies_keep_source_and_never_run() {
-    let mut app = Glide::default();
-    let (a, ra) = mpsc::channel();
-    let (b, rb) = mpsc::channel();
-    app.pending = vec![("one", ra), ("two", rb)];
-    b.send(Ok("second".into())).unwrap();
-    app.poll();
-    assert_eq!(app.pending.len(), 1);
-    a.send(Ok("[\"calculator\"]".into())).unwrap();
-    app.poll();
-    assert!(app.answer.starts_with("two\nsecond"));
-    assert!(app.answer.contains("one\n"));
-    assert!(app.proposal.is_empty());
-}
+mod desktop_tests;

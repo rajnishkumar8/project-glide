@@ -20,6 +20,12 @@ Run `cargo test --workspace --locked`. On a dedicated Windows desktop run the fo
 
 The local GNU build uses the existing ignored target/cargo-home, target/rustup and target/mingw64 directories. Put the stable toolchain bin and MinGW bin on PATH and set LIBRARY_PATH to the toolchain's lib/rustlib/x86_64-pc-windows-gnu/lib/self-contained directory. No global installation is needed on the development host.
 
+## Desktop transports and local search
+
+OpenCode and Codex run as explicit CLI connections. The MCP proposal server is separate. OpenCode uses plan mode in an isolated working directory with tool permissions denied. CLI availability and account limits can differ from the desktop client.
+
+The exact command `find on screen: phrase` performs up to four local OCR checks with verified UI Automation scrolling. Run `cargo test --locked -p glide-cli --bin glide offline_document -- --ignored --nocapture` on a dedicated Windows desktop. The synthetic search found its phrase on view two in 1.91 seconds. The live Codex test previously verified Calculator and rejected an unsupported send. A live document search lost foreground and stopped. Never run all ignored tests together because some use provider quota.
+
 ## Remaining work
 
 Evaluate unseen goals against an authorized live model. Extend semantic app operations with measurable postconditions and target-specific approval. Add privacy-aware context selection for goals requiring actual content, bounded recovery, instruction changes during execution and semantic replay. Native streaming speech, cross-platform input and physical resource/latency gates remain open. No subscription scraping, unapproved spending or automatic screen upload.
