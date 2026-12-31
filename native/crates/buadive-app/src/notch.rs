@@ -299,7 +299,7 @@ fn toggle_notch_mode(hwnd: Window) {
 fn is_effective_compact(st: &NotchWindowState, running: bool, listening: bool, output_fresh: bool, cli_booting: bool) -> bool {
     let pref_compact = st.shared.config.read().notch_mode == NotchMode::Compact;
     // Always use the sleek compact pill for passive background CLI cold-starts when idle!
-    crate::gemini_live::active() || pref_compact || (cli_booting && !running && !listening && !output_fresh)
+    crate::gemini_live::active() || crate::workflows::status().is_some() || pref_compact || (cli_booting && !running && !listening && !output_fresh)
 }
 
 /// The agent's status as the notch shows it. A reply written on the screen doesn't hold the notch open.
@@ -423,7 +423,7 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
         return NotchHit::None;
     }
     let live = live_status(st);
-    let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
+    let listening = st.shared.voice.is_listening() || crate::gemini_live::active() || crate::workflows::status().is_some();
     let active_provider = st.shared.config.read().provider.clone();
     let cli_booting = st
         .shared
@@ -527,7 +527,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
             }
             NotchHit::ToggleMode => {
                 let live = live_status(st);
-                let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
+                let listening = st.shared.voice.is_listening() || crate::gemini_live::active() || crate::workflows::status().is_some();
                 let has_out = is_compact_output_visible(
                     &live.output_text,
                     live.output_updated_at,
@@ -623,7 +623,7 @@ fn tick_notch_animation(hwnd: Window) {
         #[cfg(unix)]
         update_caption(st);
         let live = live_status(st);
-        if (live.running || crate::gemini_live::active())
+        if (live.running || crate::gemini_live::active() || crate::workflows::status().is_some())
             && !buadive_cursor::is_synthetic_escape_active()
             && escape_down()
         {
@@ -632,7 +632,7 @@ fn tick_notch_animation(hwnd: Window) {
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
         }
-        let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
+        let listening = st.shared.voice.is_listening() || crate::gemini_live::active() || crate::workflows::status().is_some();
         let active_provider = st.shared.config.read().provider.clone();
         let cli_startup = st
             .shared
@@ -778,7 +778,7 @@ fn render_and_present(hwnd: Window) {
     }
     let voice = st.shared.voice.ui_state();
     let live = live_status(st);
-    let listening = st.shared.voice.is_listening() || crate::gemini_live::active();
+    let listening = st.shared.voice.is_listening() || crate::gemini_live::active() || crate::workflows::status().is_some();
     let active_provider = st.shared.config.read().provider.clone();
     let cli_startup = st
         .shared
@@ -878,6 +878,9 @@ enum CompactPhase {
 }
 
 fn resolve_compact_phase<'a>(rows: &'a NotchRows<'a>) -> (CompactPhase, &'a str, String) {
+    if let Some(label) = crate::workflows::status() {
+        return (CompactPhase::Watching, label, String::new());
+    }
     if crate::gemini_live::active() {
         return (CompactPhase::Listening, "Mic → Google", "Live".into());
     }
@@ -2036,11 +2039,12 @@ pub fn preview(path: &str) -> Result<()> {
 
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
+    let idle = NotchRows { compact: true, listening: false, output: "", ..rows };
+    let bar = paint_notch(0., 0., 1.5, &levels, &idle, None, None, false, false, false,
+        regular, bold).ok_or_else(|| anyhow!("Could not paint idle bar"))?;
+    bar.save_png(format!("{stem}-idle.png"))?;
     #[cfg(windows)]
     {
-        let sample = NotchRows { compact: true, listening: false, output: "", ..rows };
-        let bar = paint_notch(0., 0., 1.5, &levels, &sample, None, None, false, false, false,
-            regular, bold).ok_or_else(|| anyhow!("Could not render preview"))?;
         quick::paint(&bar, 1.5, &AppConfig::default(), 1)
             .ok_or_else(|| anyhow!("Could not render settings"))?
             .save_png(format!("{stem}-settings.png"))?;

@@ -615,9 +615,9 @@ enum OpenMic {
 
 /// Starts the microphone without the driver's effects.
 #[cfg(windows)]
-fn start_raw_mic(dev_name: &str) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> {
+fn start_windows_mic(dev_name: &str, raw: bool) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> {
     let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(1024);
-    let mic = crate::raw_mic::RawMic::open(dev_name, move |rate, channels| {
+    let mic = crate::raw_mic::RawMic::open(dev_name, raw, move |rate, channels| {
         let mut resampler = Resampler16k::new(rate, channels);
         move |data: &[f32]| {
             let mono16 = resampler.push_interleaved(data);
@@ -627,7 +627,7 @@ fn start_raw_mic(dev_name: &str) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> 
         }
     })?;
     tracing::info!(
-        "Always-listening mic started without driver effects: {} ({}Hz, {}ch)",
+        "Windows microphone started (raw={raw}): {} ({}Hz, {}ch)",
         dev_name, mic.sample_rate, mic.channels
     );
     Ok((OpenMic::Raw { _mic: mic }, pcm_rx))
@@ -637,8 +637,8 @@ fn start_raw_mic(dev_name: &str) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> 
 #[cfg_attr(not(windows), allow(unused_variables))]
 fn start_plain_mic(device: &cpal::Device, dev_name: &str, raw: bool) -> Result<(OpenMic, mpsc::Receiver<Vec<f32>>)> {
     #[cfg(windows)]
-    if raw {
-        match start_raw_mic(dev_name) {
+    {
+        match start_windows_mic(dev_name, raw) {
             Ok(mic) => return Ok(mic),
             Err(e) => tracing::warn!("Using the microphone with the driver's effects: {e:#}"),
         }

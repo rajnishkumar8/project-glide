@@ -26,7 +26,7 @@ jobs:
           workspaces: native -> target
       - run: cargo test --locked -p buadive-core --lib preview_privacy
       - run: cargo test --locked --release -p buadive-voice --lib glide_language_routing
-      - run: cargo test --locked --release -p buadive-app --bin buadive -- vault_roundtrip handy_cache_requires_verified_content live_protocol
+      - run: cargo test --locked --release -p buadive-app --bin buadive -- vault_roundtrip handy_cache_requires_verified_content live_protocol workflow_deltas workflow_windows_control
       - run: ./scripts/package.ps1
       - run: ./scripts/smoke.ps1
       - uses: actions/upload-artifact@v4

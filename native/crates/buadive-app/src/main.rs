@@ -1,6 +1,7 @@
 mod app_control;
 mod dependencies;
 mod updates;
+mod workflows;
 #[cfg(windows)]
 mod gemini_live;
 #[cfg(not(windows))]

@@ -41,7 +41,7 @@ pub struct RawMic {
 impl RawMic {
     /// Opens the microphone called `name` and hands its interleaved samples to the function that
     /// `on_format` returns. Fails when the driver has no unprocessed sound.
-    pub fn open<F>(name: &str, on_format: impl FnOnce(u32, usize) -> F + Send + 'static) -> Result<Self>
+    pub fn open<F>(name: &str, raw: bool, on_format: impl FnOnce(u32, usize) -> F + Send + 'static) -> Result<Self>
     where
         F: FnMut(&[f32]) + 'static,
     {
@@ -55,7 +55,7 @@ impl RawMic {
                     let _ = ready.send(Err(anyhow!(e)));
                     return;
                 }
-                match Capture::start(&name) {
+                match Capture::start(&name, raw) {
                     Ok(capture) => {
                         let _ = ready.send(Ok((capture.sample_rate, capture.channels)));
                         let mut on_audio = on_format(capture.sample_rate, capture.channels);
@@ -102,14 +102,14 @@ struct Capture {
 }
 
 impl Capture {
-    unsafe fn start(name: &str) -> Result<Self> { unsafe {
+    unsafe fn start(name: &str, raw: bool) -> Result<Self> { unsafe {
         let client: IAudioClient2 = find(name)?.Activate(CLSCTX_ALL, None)?;
         client
             .SetClientProperties(&AudioClientProperties {
                 cbSize: size_of::<AudioClientProperties>() as u32,
                 bIsOffload: false.into(),
-                eCategory: AudioCategory_Other,
-                Options: AUDCLNT_STREAMOPTIONS_RAW,
+                eCategory: if raw { AudioCategory_Other } else { windows::Win32::Media::Audio::AudioCategory_Communications },
+                Options: if raw { AUDCLNT_STREAMOPTIONS_RAW } else { windows::Win32::Media::Audio::AUDCLNT_STREAMOPTIONS_NONE },
             })
             .context("no unprocessed sound from this microphone")?;
         let format = client.GetMixFormat()?;
@@ -118,6 +118,23 @@ impl Capture {
         let started = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, BUFFER, 0, format, None);
         CoTaskMemFree(Some(format.cast_const().cast()));
         started?;
+        if !raw {
+            use windows::Win32::Media::Audio::{IAudioEffectsManager, AUDIO_EFFECT_STATE_ON};
+            // Windows SDK ksmedia.h AUDIO_EFFECT_TYPE_ACOUSTIC_ECHO_CANCELLATION.
+            let aec = windows::core::GUID::from_u128(0x6f64adbe_8211_11e2_8c70_2c27d7f001fa);
+            let detected = (|| -> Result<bool> {
+                let effects: IAudioEffectsManager = client.GetService()?;
+                let mut ptr = std::ptr::null_mut();
+                let mut count = 0;
+                effects.GetAudioEffects(&mut ptr, &mut count)?;
+                if ptr.is_null() { return Ok(false); }
+                let on = std::slice::from_raw_parts(ptr,count as usize).iter()
+                    .any(|fx| fx.id == aec && fx.state == AUDIO_EFFECT_STATE_ON);
+                CoTaskMemFree(Some(ptr.cast_const().cast()));
+                Ok(on)
+            })();
+            tracing::info!("Windows communications input, acoustic echo cancellation: {:?}", detected.ok());
+        }
         // Windows mixes shared sound as 32-bit float.
         ensure!(bits == 32 && channels > 0 && [WAVE_FORMAT_IEEE_FLOAT, WAVE_FORMAT_EXTENSIBLE].contains(&tag),
             "unexpected microphone format {tag} with {bits} bits");
@@ -173,6 +190,6 @@ unsafe fn find(name: &str) -> Result<IMMDevice> { unsafe {
 
 #[test]
 fn an_unknown_microphone_is_an_error() {
-    let opened = RawMic::open("no such microphone 7d1f", |_, _| |_: &[f32]| {});
+    let opened = RawMic::open("no such microphone 7d1f", true, |_, _| |_: &[f32]| {});
     assert!(opened.is_err());
 }

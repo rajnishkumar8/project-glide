@@ -1294,6 +1294,21 @@ impl CompanionState {
         }
     }
 
+    fn workflow(&mut self, record: bool) {
+        let (Some(deps),Some(handle))=(self.deps.clone(),self.app_handle.clone()) else {return};
+        if self.test_running {return}
+        self.test_running=true;
+        self.toast=Some("Focus the target app within four seconds. Esc cancels.".into());
+        let runtime=deps.runtime.clone();
+        runtime.spawn(async move {
+            let result=crate::workflows::run(&deps,record).await;
+            handle.update(move |s,_| {
+                s.test_running=false;
+                s.toast=Some(result.unwrap_or_else(|err|format!("Workflow stopped · {err}")));
+            });
+        });
+    }
+
     fn run_deterministic_sandbox(&mut self) {
         let Some(deps) = self.deps.clone() else { return };
         let Some(handle) = self.app_handle.clone() else { return };
@@ -3354,6 +3369,13 @@ fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
         col()
             .w_full()
             .gap(10.0)
+            .child(text("Local workflow · Switch to your app within 4 seconds. Recording tracks named switches, radio buttons and tabs for 15 seconds and replaces the previous workflow. Labels stay in your profile.").wrap())
+            .child(row().gap(8.)
+                .child(Button::new("Record changes").disabled(s.test_running)
+                    .on_press(|s: &mut CompanionState|s.workflow(true)).build(k).key("record-flow"))
+                .child(Button::new("Replay").disabled(s.test_running)
+                    .on_press(|s: &mut CompanionState|s.workflow(false)).build(k).key("replay-flow"))
+                .child(Button::new("Stop").on_press(|s: &mut CompanionState|s.stop_active()).build(k).key("stop-flow")))
             .child(
                 line()
                     .child(
@@ -3585,7 +3607,7 @@ fn control_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let other = section_card("Voice and memory", col().w_full().gap(10.)
             .children(cfg!(windows).then(|| toggle_row(
                 "Unfiltered microphone",
-                "Skips the noise removal of the audio driver, which can cut the first sounds of words.",
+                "Leave off to request Windows communications processing, including echo cancellation where available. Turn on to bypass driver effects.",
                 s.cfg_snapshot.voice.raw_microphone,
                 "sw-raw-mic",
                 |s: &mut CompanionState| {
