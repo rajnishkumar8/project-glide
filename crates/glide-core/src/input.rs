@@ -29,6 +29,7 @@ pub enum Gesture {
     Click(Point),
     DoubleClick(Point),
     Scroll(Point, i32),
+    Page(bool),
     Stroke(Vec<Point>),
     Text(String),
     DocumentStart,
@@ -48,7 +49,7 @@ pub enum Risk {
 impl Request {
     pub fn risk(&self) -> Risk {
         match self.gesture {
-            Gesture::Scroll(..) => Risk::View,
+            Gesture::Page(_) | Gesture::Scroll(..) => Risk::View,
             Gesture::Stroke(_) => Risk::Edit,
             _ => Risk::NeedsReview,
         }
@@ -70,7 +71,7 @@ impl Request {
             Gesture::Palette(name) => {
                 matches!(name.as_str(), "Orange" | "Indigo" | "Turquoise" | "Green")
             }
-            Gesture::DocumentStart => true,
+            Gesture::Page(_) | Gesture::DocumentStart => true,
             Gesture::Stroke(path) => {
                 (2..=1024).contains(&path.len())
                     && path.iter().copied().all(inside)

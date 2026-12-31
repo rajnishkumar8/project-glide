@@ -6,6 +6,15 @@ Local 26d9c49 and GitHub a839d84 both resolve to tree 65d8b578db0a51cc828c6cb484
 
 The baseline had single-provider HTTP text, one-utterance speech, a pinned opaque viewport and three synchronous desktop commands. Stop dropped the response channel. The portable engine holds a mutex while a driver dispatch is running. UI cancellation therefore drops the queue and its receiver without awaiting a worker. It cannot revoke an already dispatched operation. Global Escape uses polling during work and can miss a short tap.
 
+## Local agent evidence after 1dbd248
+
+Windows build 26300 at 125% scale, Rust 1.101 GNU. See [reproduction steps](AGENT.md). The locked workspace passed 25 tests, with two opt-in desktop tests run separately.
+
+- The loopback provider test switched from a missed foreground predicate to a matching window-list predicate and then proposed completion. Inputs were synthetic. No live model was used.
+- The temporary Win32 editor passed UIA page down/up, native click, double-click, wheel, Ctrl+Home, Unicode, local OCR, password rejection and interruption with the left button held. One synthetic interruption took 5.21 ms to stop and release. This is not a physical p95.
+- Calculator initially failed verification through ApplicationFrameHost. After using the focused UIA process and checking foreground stability, the already-active Calculator case returned matched then verified. This does not establish launch reliability.
+- A prior native smoke test at 125% scale verified 31 strokes in Paint with an overlay. The measured run took 15.49 s including the focus delay and sampled 4,640,768 peak private bytes for the CLI alone. The fixed recipe has since been removed. No claim of model-generated artwork or whole-product memory usage.
+
 ## Milestones
 
 Run `cargo test --locked --workspace` on each runner. Record the commit, OS, display scale, test inputs, pass count, timings and peak private working set for each interactive run. Use synthetic screen content and test accounts. Never attach keys or private screenshots. All manual gates below remain open until evidence is recorded.

@@ -1,6 +1,7 @@
 //! Platform-neutral action, session and provider contracts.
 pub mod provider;
 pub mod input;
+pub mod agent;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

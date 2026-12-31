@@ -80,87 +80,6 @@ fn verification_rejects_unrelated_changes() {
     after[20 * 50 * 4..21 * 50 * 4].fill(0);
     assert!(changed(&before, &after, area, &path));
 }
-fn scene() -> Vec<(&'static str, Vec<Point>)> {
-    let mut lines = Vec::new();
-    let sun = |i: i32, r: f64| {
-        let a = i as f64 * std::f64::consts::TAU / 48.;
-        [422 + (a.cos() * r) as i32, 95 + (a.sin() * r) as i32]
-    };
-    lines.push(("Orange", (0..=48).map(|i| sun(i, 42.)).collect()));
-    for i in (0..48).step_by(4) {
-        lines.push(("Orange", vec![sun(i, 56.), sun(i, 72.)]));
-    }
-    lines.extend([
-        (
-            "Indigo",
-            vec![[20, 302], [147, 155], [201, 218], [277, 104], [448, 303]],
-        ),
-        ("Indigo", vec![[345, 184], [382, 170], [497, 302]]),
-        (
-            "Indigo",
-            vec![[225, 182], [254, 169], [272, 190], [288, 161], [325, 161]],
-        ),
-        (
-            "Indigo",
-            vec![[108, 201], [137, 191], [150, 205], [165, 183]],
-        ),
-        (
-            "Indigo",
-            vec![[96, 95], [109, 90], [121, 101], [134, 89], [147, 91]],
-        ),
-        ("Indigo", vec![[168, 65], [181, 72], [193, 61], [202, 63]]),
-        ("Turquoise", vec![[25, 304], [494, 304]]),
-        (
-            "Turquoise",
-            vec![
-                [179, 331],
-                [263, 331],
-                [234, 351],
-                [305, 351],
-                [254, 379],
-                [342, 379],
-            ],
-        ),
-        ("Turquoise", vec![[354, 324], [437, 324]]),
-        ("Turquoise", vec![[145, 391], [215, 391]]),
-        ("Turquoise", vec![[267, 414], [345, 414]]),
-        (
-            "Green",
-            vec![[18, 349], [84, 364], [121, 398], [203, 425], [261, 465]],
-        ),
-        (
-            "Green",
-            vec![[499, 357], [426, 371], [363, 421], [309, 439], [261, 465]],
-        ),
-    ]);
-    for (x, y, h) in [
-        (62, 357, 150),
-        (116, 391, 110),
-        (451, 364, 134),
-        (407, 385, 85),
-        (488, 357, 79),
-    ] {
-        lines.push((
-            "Green",
-            vec![
-                [x, y],
-                [x, y - h],
-                [x - h / 5, y - h * 2 / 3],
-                [x - h / 11, y - h * 2 / 3],
-                [x - h / 4, y - h * 2 / 5],
-                [x - h / 9, y - h * 2 / 5],
-                [x - h / 3, y - h / 8],
-                [x + h / 3, y - h / 8],
-                [x + h / 9, y - h * 2 / 5],
-                [x + h / 4, y - h * 2 / 5],
-                [x + h / 11, y - h * 2 / 3],
-                [x + h / 5, y - h * 2 / 3],
-                [x, y - h],
-            ],
-        ));
-    }
-    lines
-}
 fn changed(before: &[u8], after: &[u8], area: Region, path: &[Point]) -> bool {
     let [l, t, r, b] = area.0;
     let mut hits = 0;
@@ -178,11 +97,11 @@ fn changed(before: &[u8], after: &[u8], area: Region, path: &[Point]) -> bool {
     }
     total > 0 && hits * 4 >= total * 3
 }
-pub fn landscape() -> Result<()> {
+pub fn execute_drawing(cancel: Stop, drawing: &glide_core::agent::Tool) -> Result<()> {
     worker(|| unsafe {
         let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         ensure(!previous.is_invalid(), "DPI awareness unavailable")?;
-        let result = draw();
+        let result = draw(cancel, drawing);
         SetThreadDpiAwarenessContext(previous);
         result
     })
@@ -236,7 +155,8 @@ impl Drop for Guide {
         }
     }
 }
-fn draw() -> Result<()> {
+fn draw(cancel: Stop, drawing: &glide_core::agent::Tool) -> Result<()> {
+    ensure(!cancel.cancelled(), "Stopped")?;
     desktop()?;
     let hwnd = unsafe { GetForegroundWindow() };
     let info = crate::read_window(hwnd.0).ok_or(E_FAIL)?;
@@ -264,7 +184,7 @@ fn draw() -> Result<()> {
             "Not packaged Paint",
         )?;
     }
-    let watch = Watch::start()?;
+    let watch = Watch::start(cancel)?;
     ensure(
         !(1..=255).any(|k| unsafe { GetAsyncKeyState(k) } < 0),
         "Release held keys and buttons",
@@ -272,7 +192,9 @@ fn draw() -> Result<()> {
     let api: IUIAutomation =
         unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)? };
     let area = canvas(&api, hwnd)?;
-    let [l, t, r, b] = area.0;
+    let strokes = drawing
+        .layout(area)
+        .map_err(|msg| Error::new(E_INVALIDARG, msg))?;
     let mut driver = Bound {
         hwnd,
         pid,
@@ -298,6 +220,10 @@ fn draw() -> Result<()> {
     let engine = Engine::default();
     let token = engine.begin(Mode::Agent);
     let apply = |d: &mut Bound, scope: Region, gesture: Gesture| -> Result<()> {
+        ensure(
+            matches!(gesture, Gesture::Stroke(_) | Gesture::Palette(_)),
+            "Outside Paint scope",
+        )?;
         d.area = scope;
         d.approved = gesture.clone();
         engine
@@ -314,7 +240,9 @@ fn draw() -> Result<()> {
         Ok(())
     };
     let mut current = "";
-    for (index, (color, points)) in scene().into_iter().enumerate() {
+    for (index, stroke) in strokes.iter().enumerate() {
+        let color = stroke.color.as_str();
+        let path = &stroke.points;
         unsafe {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, _guide.0, 0, 0, PM_REMOVE).as_bool() {
@@ -328,16 +256,7 @@ fn draw() -> Result<()> {
             current = color;
         }
         ensure(canvas(&driver.api, hwnd)? == area, "Canvas moved")?;
-        let size = (r - l).min(b - t);
-        let path: Vec<_> = points
-            .iter()
-            .map(|[x, y]| {
-                [
-                    l + (r - l - size) / 2 + x * size / 520,
-                    t + (b - t - size) / 2 + y * size / 500,
-                ]
-            })
-            .collect();
+
         apply(&mut driver, area, Gesture::Stroke(path.clone()))?;
         let mut verified = false;
         for _ in 0..5 {
@@ -345,7 +264,7 @@ fn draw() -> Result<()> {
             driver.check(&stop)?;
             let next = capture(area.0)?.2;
             driver.check(&stop)?;
-            if changed(&frame, &next, area, &path) {
+            if changed(&frame, &next, area, path) {
                 frame = next;
                 verified = true;
                 break;
@@ -355,6 +274,6 @@ fn draw() -> Result<()> {
         println!("Verified {} {color}", index + 1);
     }
     engine.stop();
-    println!("Stopped after verified landscape");
+    println!("Stopped after verified drawing");
     Ok(())
 }

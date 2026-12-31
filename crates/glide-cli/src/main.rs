@@ -11,18 +11,12 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, action) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         ["mcp"] => return mcp::serve().expect("MCP stdio failed"),
-        ["paint-landscape"] => {
-            println!("Focus a new blank Paint canvas within 3 seconds. Any input during drawing stops.");
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            if let Err(e)=glide_platform_windows::native::landscape(){eprintln!("Stopped: {e}");std::process::exit(1);}
-            return;
-        }
         ["watch"] => return watch(),
         ["inspect"] => (Mode::Observe, Action::InspectForeground),
         ["windows"] => (Mode::Observe, Action::ListWindows),
         ["open", "notepad"] => (Mode::Agent, Action::OpenApp(App::Notepad)),
         ["open", "calculator"] => (Mode::Agent, Action::OpenApp(App::Calculator)),
-        _ => { println!("Project Glide 0.2 — native Windows foundation\nCommands: paint-landscape | watch | inspect | windows | open notepad | open calculator"); return; }
+        _ => { println!("Project Glide 0.2 — native Windows foundation\nCommands: watch | inspect | windows | open notepad | open calculator"); return; }
     };
     let engine = Engine::default(); let session = engine.begin(mode); let mut driver = WindowsDriver;
     let result = engine.dispatch(session, &action, &mut driver); engine.stop();

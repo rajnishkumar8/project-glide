@@ -12,6 +12,51 @@ use windows::{
 #[cfg(test)]
 mod fixture;
 mod paint;
+mod scroll;
+pub use scroll::scroll_page;
+/// Verify the executable in the foreground instead of trusting a title or launch PID.
+pub fn active_app(app: glide_core::App) -> bool {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        let Some(info) = crate::read_window(hwnd.0) else {
+            return false;
+        };
+        // UWP frame hosts own the top-level HWND. Check the actual focused
+        // process, with a stable foreground handle across both observations.
+        let pid = crate::perception::worker(|| {
+            use windows::Win32::System::Com::*;
+            let api: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+            api.GetFocusedElement()?.CurrentProcessId()
+        })
+        .ok()
+        .filter(|id| *id > 0)
+        .map(|id| id as u32)
+        .unwrap_or(info.process_id);
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return false;
+        };
+        let mut buf = [0u16; 1024];
+        let mut size = 1024;
+        let result = QueryFullProcessImageNameW(
+            handle,
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut size,
+        );
+        let _ = CloseHandle(handle);
+        if result.is_err() || GetForegroundWindow() != hwnd {
+            return false;
+        }
+        let name = String::from_utf16_lossy(&buf[..size as usize]).to_lowercase();
+        match app {
+            glide_core::App::Notepad => name.ends_with(r"\notepad.exe"),
+            glide_core::App::Calculator => {
+                name.contains(r"\windowsapps\microsoft.windowscalculator_")
+                    && (name.ends_with(r"\calculatorapp.exe") || name.ends_with(r"\calculator.exe"))
+            }
+        }
+    }
+}
 
 unsafe extern "system" fn focus_changed(
     _: HWINEVENTHOOK,
@@ -28,7 +73,7 @@ unsafe extern "system" fn focus_changed(
         }
     });
 }
-pub use paint::landscape;
+pub use paint::execute_drawing;
 
 const TAG: usize = 0x474c4944;
 thread_local! {static SIGNAL:RefCell<Option<Stop>>=const{RefCell::new(None)};}
@@ -60,8 +105,7 @@ struct Watch {
     stop: Stop,
 }
 impl Watch {
-    fn start() -> Result<Self> {
-        let stop = Stop::default();
+    fn start(stop: Stop) -> Result<Self> {
         let signal = stop.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || unsafe {
@@ -86,7 +130,9 @@ impl Watch {
                     while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
                 }
                 let _ = UnhookWinEvent(focus);
-                signal.cancel();
+                if msg.message != WM_QUIT || msg.wParam.0 != TAG {
+                    signal.cancel();
+                }
                 let _ = UnhookWindowsHookEx(mouse);
             }
             let _ = UnhookWindowsHookEx(keys);
@@ -104,7 +150,7 @@ impl Watch {
 impl Drop for Watch {
     fn drop(&mut self) {
         unsafe {
-            let _ = PostThreadMessageW(self.tid, WM_QUIT, WPARAM(0), LPARAM(0));
+            let _ = PostThreadMessageW(self.tid, WM_QUIT, WPARAM(TAG), LPARAM(0));
         }
         if let Some(w) = self.worker.take() {
             let _ = w.join();
@@ -277,8 +323,11 @@ impl Bound {
                     2
                 } {
                     self.position(*p, stop)?;
-                    Held::press(mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0))?
-                        .release()?;
+                    let click =
+                        Held::press(mouse(MOUSEEVENTF_LEFTDOWN, 0), mouse(MOUSEEVENTF_LEFTUP, 0))?;
+                    thread::sleep(Duration::from_millis(20));
+                    click.release()?;
+                    thread::sleep(Duration::from_millis(30));
                 }
             }
             Gesture::Stroke(path) => {
@@ -304,6 +353,7 @@ impl Bound {
                     .release()?;
                 }
             }
+            Gesture::Page(down) => scroll::apply(self, *down, stop)?,
             Gesture::Palette(name) => paint::choose(self, name, stop)?,
             Gesture::DocumentStart => {
                 self.edit(stop)?;

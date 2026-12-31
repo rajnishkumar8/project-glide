@@ -12,16 +12,18 @@ Choose a primary service and enter its exact model ID. No model download is requ
 
 - OpenAI and Groq use session API keys. Ollama is optional and expects a server on 127.0.0.1:11434.
 - Custom accepts a full OpenAI-compatible chat completions HTTPS URL or loopback HTTP URL, with an optional key. Check the destination before sending. Changing the URL clears its key.
-- Select **Include when using other services** to compare concurrent replies. Every listed service receives the same prompt. Confirm possible charges per send. Desktop planning uses one provider and adds a description of the six allowed steps.
+- Select **Include when using other services** to compare concurrent replies. Every listed service receives the same prompt. Confirm possible charges per send. Desktop planning uses one provider and includes the tool contract and task history.
 - Keys remain in memory across provider changes. Clear or Reset all removes the configuration. Submitted requests can still complete and incur charges. No automatic retry, screen attachment, transcript upload or conversation history. Dictated text becomes part of the prompt when you send.
 
 ## Windows controls
 
-**Draft a desktop plan** asks for a bounded sequence. Review the ordered steps, then run or discard. Supported actions launch Notepad or Calculator, list windows, inspect the foreground window or focused UI Automation control, and read the primary display using GDI and Windows OCR. Switch to the target within three seconds. OCR requires an installed recognition language and at most 4096 pixels on either axis. Protected or occluded content may be absent. Results can contain sensitive information. Pin shows a translucent always-on-top guide. Launch success means Windows accepted the request. Steps use a fixed delay and cannot verify the resulting app state.
+**Plan a desktop task** asks a selected model for one action at a time. Review the purpose, operation and checks. Switch to the intended window within three seconds of approval. Each subsequent request includes the goal, prior proposals and outcome labels. Local Ollama follow-up is optional. Hosted requests require a fresh send. See [agent operation and limitations](docs/AGENT.md).
+
+The agent can check window titles, focused UI Automation metadata and local OCR, scroll a focused accessible container, verify Notepad or Calculator launches, and execute reviewed paths on a fresh blank Paint canvas. OCR reads the visible foreground rectangle including overlaps, requires an installed language and accepts up to 4096 pixels per side. Review sensitive predicates carefully. The model can learn whether a phrase was found.
 
 **Dictate** uses one Windows speech utterance. **Live dictation** restarts recognition after each successful utterance until stopped or timed out. It can miss speech during restarts. Both need Windows PowerShell, installed speech support and microphone access. Read aloud speaks up to 3,000 characters.
 
-**Stop** or Escape drops queued actions and pending results, dismisses the guide and terminates speech. Escape is polled during Windows work, so hold it until acknowledged. Dispatched work can finish. Closing the guide dismisses only the guide.
+**Stop** or Escape drops queued actions and pending results, dismisses the guide and terminates speech. Scoped pointer and scrolling sessions also cancel on physical input or foreground change. Legacy operations poll Escape and dispatched work can finish. Closing the guide dismisses only the guide.
 
 ## Codex and OpenCode
 
