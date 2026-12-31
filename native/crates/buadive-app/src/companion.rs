@@ -1387,6 +1387,7 @@ fn speech_help(model: SpeechModel) -> &'static str {
         SpeechModel::GigaAm => "Russian + English, runs locally",
         SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
         SpeechModel::WhisperUrdu => "Urdu (Pakistan), runs locally",
+        SpeechModel::ParakeetTdt => "Checks your Handy cache before downloading",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
         SpeechModel::Moonshine => "Legacy English model (retired — Cohere 2 Nano recommended)",
     }
@@ -1436,7 +1437,7 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
         1 => {
             center = center.child(crate::art::light(content_width.min(470.), 1.))
                 .child(heading("How would you like to speak?"))
-                .child(note("Parakeet Ultra checks for a verified Handy model first. You can also type."))
+                .child(note("Choose Handy to reuse a verified TDT model. You can also type."))
                 .child(note("Your chosen model receives commands and screen context."))
                 .child(el().h(6.))
                 .child(

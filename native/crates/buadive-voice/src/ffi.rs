@@ -284,6 +284,9 @@ fn detect_model_family_and_label(model_path: &Path) -> (SttModelFamily, String) 
         (SttModelFamily::WhisperUrdu, "Whisper Small (Urdu, Pakistan)".to_string())
     } else if lower.contains("qwen3-asr") {
         (SttModelFamily::Qwen3Asr, "Qwen3-ASR".to_string())
+    } else if lower.contains("parakeet-tdt-0.6b-v3") {
+        // TDT supports windowed transcription. Avoid the English-only Nemotron stream.
+        (SttModelFamily::ParakeetUltra, "Handy Parakeet TDT v3".to_string())
     } else if lower.contains("parakeet-ultra") {
         (SttModelFamily::ParakeetUltra, "Parakeet Ultra".to_string())
     } else if lower.contains("nemotron") {
