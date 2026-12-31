@@ -1540,3 +1540,14 @@ pub fn probe_microphone(duration_ms: u64) -> Result<String> {
         total_frames
     ))
 }
+
+/// Dedicated opt-in input for cloud conversation. Does not start the local agent.
+pub fn stream_voice(device_name: Option<&str>, mut accept: impl FnMut(&[f32]) -> Result<bool>) -> Result<()> {
+    let device = select_input_device(device_name)?;
+    let name = device.name()?;
+    let (_input, chunks) = start_plain_mic(&device, &name, false)?;
+    loop {
+        let samples = chunks.recv_timeout(std::time::Duration::from_secs(2))?;
+        if !accept(&samples)? { return Ok(()); }
+    }
+}

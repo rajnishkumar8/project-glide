@@ -2,6 +2,13 @@ mod app_control;
 mod dependencies;
 mod updates;
 #[cfg(windows)]
+mod gemini_live;
+#[cfg(not(windows))]
+mod gemini_live {
+    pub fn active() -> bool { false }
+    pub fn stop() {}
+}
+#[cfg(windows)]
 mod vault;
 mod package;
 mod art;

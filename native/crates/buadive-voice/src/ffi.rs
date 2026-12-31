@@ -281,7 +281,7 @@ fn detect_model_family_and_label(model_path: &Path) -> (SttModelFamily, String) 
         let label = if lower.contains("v4") { "GigaAM v4" } else { "GigaAM" };
         (SttModelFamily::GigaAm, label.to_string())
     } else if lower == "whisper-small-q5_k_m" {
-        (SttModelFamily::WhisperUrdu, "Whisper Small (Urdu, Pakistan)".to_string())
+        (SttModelFamily::WhisperUrdu, "Whisper Small · Multilingual".to_string())
     } else if lower.contains("qwen3-asr") {
         (SttModelFamily::Qwen3Asr, "Qwen3-ASR".to_string())
     } else if lower.contains("parakeet-tdt-0.6b-v3") {
@@ -436,6 +436,7 @@ pub struct TranscribeEngine {
     model_family: SttModelFamily,
     cohere_vietnamese: bool,
     romanian_speech: bool,
+    whisper_language: String,
     model_label: String,
     fn_status_string: FnStatusString,
     fn_run_params_init: FnRunParamsInit,
@@ -469,6 +470,7 @@ impl TranscribeEngine {
         )?;
         engine.cohere_vietnamese = cfg.cohere_vietnamese;
         engine.romanian_speech = cfg.romanian_speech;
+        engine.whisper_language = cfg.whisper_language.clone();
         Ok(engine)
     }
 
@@ -586,6 +588,7 @@ impl TranscribeEngine {
                 model_family,
                 cohere_vietnamese: false,
                 romanian_speech: false,
+                whisper_language: "auto".into(),
                 model_label,
                 fn_status_string,
                 fn_run_params_init,
@@ -642,7 +645,7 @@ impl TranscribeEngine {
         unsafe {
             let mut run_params = std::mem::zeroed::<TranscribeRunParams>();
             (self.fn_run_params_init)(&mut run_params);
-            if let Some(language) = self.model_family.language(self.cohere_vietnamese) {
+            if let Some(language) = decoder_language(self.model_family, self.cohere_vietnamese, &self.whisper_language) {
                 run_params.language = language.as_ptr();
             }
             let rc = fn_run(
@@ -681,7 +684,7 @@ impl TranscribeEngine {
         unsafe {
             let mut run_params = std::mem::zeroed::<TranscribeRunParams>();
             (self.fn_run_params_init)(&mut run_params);
-            if let Some(language) = self.model_family.language(self.cohere_vietnamese) {
+            if let Some(language) = decoder_language(self.model_family, self.cohere_vietnamese, &self.whisper_language) {
                 run_params.language = language.as_ptr();
             }
 
@@ -1132,4 +1135,27 @@ mod tests {
         assert_eq!(std::mem::size_of::<TranscribeMoonshineStreamingStreamExt>(), 24);
         assert_eq!(std::mem::size_of::<TranscribeParakeetStreamExt>(), 24);
     }
+}
+
+fn decoder_language(family: SttModelFamily, vi: bool, hint: &str) -> Option<&'static CStr> {
+    if !matches!(family, SttModelFamily::WhisperUrdu) {
+        return family.language(vi);
+    }
+    match hint {
+        "hi" => Some(c"hi"),
+        "ur" => Some(c"ur"),
+        "en" => Some(c"en"),
+        "bn" => Some(c"bn"),
+        "ta" => Some(c"ta"),
+        _ => None,
+    }
+}
+
+#[test]
+fn glide_language_routing() {
+    let whisper = SttModelFamily::WhisperUrdu;
+    assert_eq!(decoder_language(whisper, true, "hi"), Some(c"hi"));
+    assert_eq!(decoder_language(whisper, false, "auto"), None);
+    assert_eq!(decoder_language(whisper, false, "ur"), Some(c"ur"));
+    assert_eq!(decoder_language(SttModelFamily::ParakeetUltra, false, "hi"), None);
 }
