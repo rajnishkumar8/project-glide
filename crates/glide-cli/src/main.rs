@@ -1,9 +1,16 @@
 #[cfg(windows)]
+mod mcp;
+#[cfg(windows)]
+#[path = "../plan.rs"]
+#[allow(dead_code)]
+mod plan;
+#[cfg(windows)]
 fn main() {
     use glide_core::{Action, App, Engine, Mode};
     use glide_platform_windows::WindowsDriver;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, action) = match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["mcp"] => return mcp::serve().expect("MCP stdio failed"),
         ["watch"] => return watch(),
         ["inspect"] => (Mode::Observe, Action::InspectForeground),
         ["windows"] => (Mode::Observe, Action::ListWindows),

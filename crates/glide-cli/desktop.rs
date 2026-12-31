@@ -394,6 +394,201 @@ fn primary(label: &str) -> egui::Button<'_> {
         .fill(BLUE)
         .min_size(egui::vec2(112., 36.))
 }
+impl Glide {
+    fn connections(&mut self, ui: &mut egui::Ui) {
+        if self.config {
+            ui.heading("Connections");
+            ui.label("Select a primary service. Add others to compare replies. Keys stay in memory until reset or exit.");
+            ui.horizontal_wrapped(|ui| {
+                for (i, (name, _)) in SERVICES.iter().enumerate() {
+                    if ui.selectable_value(&mut self.service, i, *name).changed() {
+                        self.paid = false;
+                        self.proposal.clear();
+                    }
+                }
+            });
+            let a = &mut self.accounts[self.service];
+            if self.service == 3
+                && ui
+                    .add(
+                        egui::TextEdit::singleline(&mut a.endpoint)
+                            .hint_text("Full chat completions URL")
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+            {
+                a.key.clear();
+                self.paid = false;
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut a.model)
+                    .hint_text("Model ID")
+                    .desired_width(f32::INFINITY),
+            );
+            if self.service != 0 {
+                ui.add(
+                    egui::TextEdit::singleline(&mut a.key)
+                        .password(true)
+                        .hint_text("Session API key (optional for Custom)")
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            if ui
+                .checkbox(&mut a.selected, "Include when using other services")
+                .changed()
+            {
+                self.paid = false;
+                self.proposal.clear();
+            }
+            ui.horizontal(|ui| {
+                if ui.add(primary("Done")).clicked() {
+                    self.config = false;
+                }
+                if ui.button("Reset all").clicked() {
+                    *self = Self::default();
+                }
+            });
+            ui.separator();
+        }
+    }
+    fn composer(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                Text::new("What should we do?")
+                    .size(24.)
+                    .strong()
+                    .color(INK),
+            );
+            #[cfg(windows)]
+            if ui
+                .checkbox(&mut self.planning, "Draft a desktop plan")
+                .changed()
+            {
+                self.proposal.clear();
+            }
+        });
+        Frame::new()
+            .fill(Color::WHITE)
+            .corner_radius(14)
+            .inner_margin(16)
+            .show(ui, |ui| {
+                if ui
+                    .add(
+                        egui::TextEdit::multiline(&mut self.prompt)
+                            .frame(false)
+                            .desired_rows(4)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Type an instruction or dictate it…"),
+                    )
+                    .changed()
+                {
+                    self.proposal.clear();
+                }
+                ui.separator();
+                let ids = self.recipients();
+                let names = ids
+                    .iter()
+                    .map(|&i| SERVICES[i].0)
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                if ui.link(format!("Send to {names}")).clicked() {
+                    self.config = true;
+                }
+                let hosted = ids.iter().any(|&i| i != 0);
+                if ids.contains(&3) {
+                    ui.label(format!(
+                        "Custom destination · {}",
+                        self.accounts[3].endpoint
+                    ));
+                }
+                if hosted {
+                    ui.checkbox(&mut self.paid, "Allow possible charges for this send");
+                }
+                let ready = ids.iter().all(|&i| {
+                    let a = &self.accounts[i];
+                    !a.model.trim().is_empty()
+                        && match i {
+                            0 => true,
+                            3 => endpoint(&a.endpoint).is_ok(),
+                            _ => !a.key.is_empty(),
+                        }
+                });
+                if !ready {
+                    ui.label("Open Connections to configure each selected service.");
+                }
+                if self.planning && ids.len() > 1 {
+                    ui.label("Choose one service for planning.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            ready
+                                && (!hosted || self.paid)
+                                && (!self.planning || ids.len() == 1)
+                                && !self.prompt.trim().is_empty(),
+                            primary(if self.planning { "Draft plan" } else { "Send" }),
+                        )
+                        .clicked()
+                    {
+                        self.send();
+                    }
+                    #[cfg(windows)]
+                    {
+                        if ui.button("Dictate").clicked() {
+                            self.proposal.clear();
+                            self.voice(true);
+                        }
+                        if ui.button("Live dictation").clicked() {
+                            self.proposal.clear();
+                            self.continuous = true;
+                            self.voice(true);
+                        }
+                    }
+                    if ui.button("Clear").clicked() {
+                        *self = Self::default();
+                    }
+                });
+            });
+    }
+    #[cfg(windows)]
+    fn local_controls(&mut self, ui: &mut egui::Ui) {
+        {
+            if !self.proposal.is_empty() {
+                ui.heading("Review local actions");
+                ui.label(self.proposal.join("  →  "));
+                if self.proposal.iter().any(|s| s == "ocr") {
+                    ui.label("Captures your entire primary display for local OCR.");
+                }
+                if ui.button("Discard plan").clicked() {
+                    self.proposal.clear();
+                    self.status.clear();
+                    return;
+                }
+                if ui.add(primary("Run these steps")).clicked() {
+                    self.start(self.proposal.clone());
+                }
+            }
+            ui.add_space(5.);
+            ui.strong("On this PC");
+            ui.horizontal_wrapped(|ui| {
+                for (title, step) in [
+                    ("Read primary screen", "ocr"),
+                    ("Inspect focus", "focus"),
+                    ("List windows", "windows"),
+                    ("Open Notepad", "notepad"),
+                    ("Open Calculator", "calculator"),
+                ] {
+                    if ui.button(title).clicked() {
+                        self.start(vec![step.into()]);
+                    }
+                }
+            });
+            ui.small(
+                "Local actions start after 3 seconds. Screen text may contain private information.",
+            );
+        }
+    }
+}
 impl eframe::App for Glide {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         [0.; 4]
@@ -405,6 +600,11 @@ impl eframe::App for Glide {
         self.poll();
         #[cfg(windows)]
         {
+            if (self.speech.is_some() || !self.pending.is_empty())
+                && glide_platform_windows::perception::escape_pressed()
+            {
+                self.stop();
+            }
             self.poll_voice();
             self.tick();
         }
@@ -462,82 +662,33 @@ impl eframe::App for Glide {
                     &self.status
                 });
             });
-        egui::CentralPanel::default().frame(Frame::new().fill(PAPER).inner_margin(22)).show(ctx,|ui|{
-   ui.spacing_mut().item_spacing=egui::vec2(10.,12.);
-   egui::ScrollArea::vertical().show(ui,|ui|{
-    ui.add_enabled_ui(!busy,|ui|{
-     if self.config{
-      ui.heading("Connections");
-      ui.label("Select a primary service. Add others to compare replies. Keys stay in memory until reset or exit.");
-      ui.horizontal_wrapped(|ui|{
-       for (i,(name,_)) in SERVICES.iter().enumerate(){
-        if ui.selectable_value(&mut self.service,i,*name).changed(){self.paid=false;self.proposal.clear();}
-       }
-      });
-      let a=&mut self.accounts[self.service];
-      if self.service==3 && ui.add(egui::TextEdit::singleline(&mut a.endpoint).hint_text("Full chat completions URL").desired_width(f32::INFINITY)).changed(){a.key.clear();self.paid=false;}
-      ui.add(egui::TextEdit::singleline(&mut a.model).hint_text("Model ID").desired_width(f32::INFINITY));
-      if self.service!=0{ui.add(egui::TextEdit::singleline(&mut a.key).password(true).hint_text("Session API key (optional for Custom)").desired_width(f32::INFINITY));}
-      ui.checkbox(&mut a.selected,"Include when using other services");
-      ui.horizontal(|ui|{
-       if ui.add(primary("Done")).clicked(){self.config=false;}
-       if ui.button("Reset all").clicked(){*self=Self::default();}
-      });
-      ui.separator();
-     }
-     ui.horizontal_wrapped(|ui|{
-      ui.label(Text::new("What should we do?").size(24.).strong().color(INK));
-      #[cfg(windows)] if ui.checkbox(&mut self.planning,"Draft a desktop plan").changed(){self.proposal.clear();}
-     });
-     Frame::new().fill(Color::WHITE).corner_radius(14).inner_margin(16).show(ui,|ui|{
-      if ui.add(egui::TextEdit::multiline(&mut self.prompt).frame(false).desired_rows(4).desired_width(f32::INFINITY).hint_text("Type an instruction or dictate it…")).changed(){self.proposal.clear();}
-      ui.separator();
-      let ids=self.recipients();
-      let names=ids.iter().map(|&i|SERVICES[i].0).collect::<Vec<_>>().join(" + ");
-      if ui.link(format!("Send to {names}")).clicked(){self.config=true;}
-      let hosted=ids.iter().any(|&i|i!=0);
-      if hosted{ui.checkbox(&mut self.paid,"Allow possible charges for this send");}
-      let ready=ids.iter().all(|&i|{
-        let a=&self.accounts[i];
-        !a.model.trim().is_empty() && match i{0=>true,3=>endpoint(&a.endpoint).is_ok(),_=>!a.key.is_empty()}
-      });
-      if !ready{ui.label("Open Connections to configure each selected service.");}
-      if self.planning && ids.len()>1 {ui.label("Choose one service for planning.");}
-      ui.horizontal_wrapped(|ui|{
-       if ui.add_enabled(ready && (!hosted||self.paid) && (!self.planning||ids.len()==1) && !self.prompt.trim().is_empty(),primary(if self.planning{"Draft plan"}else{"Send"})).clicked(){self.send();}
-       #[cfg(windows)]{
-        if ui.button("Dictate").clicked(){self.proposal.clear();self.voice(true);}
-        if ui.button("Live dictation").clicked(){self.proposal.clear();self.continuous=true;self.voice(true);}
-       }
-       if ui.button("Clear").clicked(){*self=Self::default();}
-      });
-     });
-     #[cfg(windows)]{
-      if !self.proposal.is_empty(){
-       ui.heading("Review local actions");
-       ui.label(self.proposal.join("  →  "));
-       if ui.add(primary("Run these steps")).clicked(){self.start(self.proposal.clone());}
-      }
-      ui.add_space(5.);
-      ui.strong("On this PC");
-      ui.horizontal_wrapped(|ui|{
-       for (title,step) in [("Read primary screen","ocr"),("Inspect focus","focus"),("List windows","windows"),("Open Notepad","notepad"),("Open Calculator","calculator")]{
-        if ui.button(title).clicked(){self.start(vec![step.into()]);}
-       }
-      });
-      ui.small("Local actions start after 3 seconds. Screen text may contain private information.");
-     }
-    });
-    if !self.answer.is_empty(){
-     ui.separator();
-     ui.horizontal_wrapped(|ui|{
-      ui.checkbox(&mut self.overlay,"Pin above other windows");
-      #[cfg(windows)] if ui.add_enabled(!busy,egui::Button::new("Read aloud")).clicked(){self.voice(false);}
-     });
-     ui.label(&self.answer);
-    }
-   });
-  });
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(PAPER).inner_margin(22))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(10., 12.);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        self.connections(ui);
+                        self.composer(ui);
+                        #[cfg(windows)]
+                        self.local_controls(ui);
+                    });
+                    if !self.answer.is_empty() {
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.overlay, "Pin above other windows");
+                            #[cfg(windows)]
+                            if ui
+                                .add_enabled(!busy, egui::Button::new("Read aloud"))
+                                .clicked()
+                            {
+                                self.voice(false);
+                            }
+                        });
+                        ui.label(&self.answer);
+                    }
+                });
+            });
         if self.overlay {
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("guide"),
@@ -591,6 +742,19 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new({
                 let mut app = Glide::default();
                 app.service = 1;
+                #[cfg(windows)]
+                if let [flag, steps] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
+                    if flag == "--review" {
+                        match plan::parse(steps) {
+                            Ok(proposal) => {
+                                app.proposal = proposal;
+                                app.status =
+                                    "External proposal · Check every step before running".into();
+                            }
+                            Err(e) => app.status = e,
+                        }
+                    }
+                }
                 app
             }))
         }),
@@ -651,4 +815,32 @@ fn comparison_deduplicates() {
     app.accounts[0].selected = true;
     app.accounts[2].selected = true;
     assert_eq!(app.recipients(), [0, 2]);
+}
+#[cfg(windows)]
+#[test]
+fn stop_drops_delayed_desktop_work() {
+    let mut app = Glide::default();
+    for _ in 0..100 {
+        app.start(vec!["windows".into(), "foreground".into()]);
+        let started = std::time::Instant::now();
+        app.stop();
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(app.run.is_none());
+    }
+}
+
+#[test]
+fn concurrent_replies_keep_source_and_never_run() {
+    let mut app = Glide::default();
+    let (a, ra) = mpsc::channel();
+    let (b, rb) = mpsc::channel();
+    app.pending = vec![("one", ra), ("two", rb)];
+    b.send(Ok("second".into())).unwrap();
+    app.poll();
+    assert_eq!(app.pending.len(), 1);
+    a.send(Ok("[\"calculator\"]".into())).unwrap();
+    app.poll();
+    assert!(app.answer.starts_with("two\nsecond"));
+    assert!(app.answer.contains("one\n"));
+    assert!(app.proposal.is_empty());
 }
