@@ -392,24 +392,27 @@ pub enum SpeechModel {
     Qwen3Asr,
     WhisperUrdu,
     ParakeetUltra,
+    ParakeetTdt,
 }
 
 impl SpeechModel {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Cohere2Nano,
         Self::Moonshine,
         Self::GigaAm,
         Self::Qwen3Asr,
         Self::WhisperUrdu,
         Self::ParakeetUltra,
+        Self::ParakeetTdt,
     ];
     /// Active speech models shown prominently in Voice settings (Cohere 2 Nano is the primary default).
-    pub const PRIMARY: [Self; 5] = [
+    pub const PRIMARY: [Self; 6] = [
         Self::Cohere2Nano,
         Self::GigaAm,
         Self::Qwen3Asr,
         Self::WhisperUrdu,
         Self::ParakeetUltra,
+        Self::ParakeetTdt,
     ];
     /// Retired speech models kept accessible via the Legacy models dropdown for existing users.
     pub const LEGACY: [Self; 1] = [Self::Moonshine];
@@ -428,6 +431,8 @@ impl SpeechModel {
             Self::GigaAm
         } else if name.contains("qwen3-asr") {
             Self::Qwen3Asr
+        } else if name.eq_ignore_ascii_case(Self::ParakeetTdt.file_name()) {
+            Self::ParakeetTdt
         } else if name.contains("parakeet-ultra") {
             Self::ParakeetUltra
         } else if name.contains("moonshine") {
@@ -445,6 +450,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3-ASR",
             Self::WhisperUrdu => "Whisper Small",
             Self::ParakeetUltra => "Parakeet Ultra",
+            Self::ParakeetTdt => "Parakeet TDT v3",
         }
     }
 
@@ -456,6 +462,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Indonesian + English",
             Self::WhisperUrdu => "Urdu",
             Self::ParakeetUltra => "Romanian + 24 languages",
+            Self::ParakeetTdt => "English and European languages",
         }
     }
 
@@ -467,6 +474,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3-ASR (Indonesian + English)",
             Self::WhisperUrdu => "Whisper Small (Urdu)",
             Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
+            Self::ParakeetTdt => "Handy · Parakeet TDT v3",
         }
     }
 
@@ -478,12 +486,14 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3 (ID+EN)",
             Self::WhisperUrdu => "Urdu (PK)",
             Self::ParakeetUltra => "Parakeet (25 lang)",
+            Self::ParakeetTdt => "Handy TDT",
         }
     }
 
     pub fn quant_label(self) -> &'static str {
         match self {
             Self::Cohere2Nano | Self::Qwen3Asr | Self::ParakeetUltra => "Q4_K_M",
+            Self::ParakeetTdt => "Q8_0",
             Self::WhisperUrdu => "Q5_K_M",
             Self::Moonshine | Self::GigaAm => "Q8_0",
         }
@@ -497,6 +507,7 @@ impl SpeechModel {
             Self::Qwen3Asr => "Qwen3-ASR-0.6B-Q4_K_M.gguf",
             Self::WhisperUrdu => "whisper-small-Q5_K_M.gguf",
             Self::ParakeetUltra => "parakeet-ultra-Q4_K_M.gguf",
+            Self::ParakeetTdt => "parakeet-tdt-0.6b-v3-Q8_0.gguf",
         }
     }
 
@@ -504,7 +515,7 @@ impl SpeechModel {
         match self {
             Self::Cohere2Nano => find_cohere_2_nano(),
             Self::Moonshine => find_moonshine_medium(),
-            Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::ParakeetUltra => {
+            Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::ParakeetUltra | Self::ParakeetTdt => {
                 let base = crate::paths::local_data_root()?.join("ProjectGlideNative");
                 ["models", "voice-0.6"]
                     .iter()
@@ -773,7 +784,7 @@ impl Default for AppConfig {
             readiness_ttl_secs: default_readiness_ttl_secs(),
             network_health_monitoring: false,
             notch_mode: NotchMode::Compact,
-            floating_notch: false,
+            floating_notch: true,
             hide_notch: false,
             answers_on_screen: false,
             close_to_tray: true,

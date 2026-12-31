@@ -56,6 +56,7 @@ fn model_file(model: SpeechModel) -> PinnedFile {
         SpeechModel::GigaAm => (model.file_name(), "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf", 255076352, "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"),
         SpeechModel::WhisperUrdu => (model.file_name(), "https://huggingface.co/handy-computer/whisper-small-gguf/resolve/4afdc7942ecf1997f359deae48a63506b062eac4/whisper-small-Q5_K_M.gguf", 193749056, "326cd00c3e7217c751667c7c1600eaf7e0de174e186ca2c16b4bf590251c3c3b"),
         SpeechModel::Qwen3Asr => (model.file_name(), "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/7e7c69a577fa2725dfedbe34b5e999336e30a19b/Qwen3-ASR-0.6B-Q4_K_M.gguf", 589560480, "5b58f32a58ffa2c8783e0b0963485623e286e6272d953dfc9e28bc3447dee0c0"),
+        SpeechModel::ParakeetTdt => (model.file_name(), "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf", 739508576, "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"),
         SpeechModel::ParakeetUltra => (model.file_name(), "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q4_K_M.gguf", 486280096, "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9"),
     }
 }
@@ -554,10 +555,55 @@ pub fn configure(cfg: &mut VoiceConfig, dir: &Path, model: SpeechModel) {
 
 /// Fast one-click download of just the pinned speech model (6-way parallel ranged + SHA-256)
 /// when transcribe.cpp and Silero VAD are already available on this machine.
+/// Look only inside Handy's Parakeet repositories. Never load DLLs from the cache.
+/// A matching file name alone isn't enough to select a model.
+fn cached_parakeet(root: &Path, pinned: PinnedFile) -> Option<PathBuf> {
+    for repo in std::fs::read_dir(root).ok()?.flatten().take(1024) {
+        let name = repo.file_name().to_string_lossy().to_lowercase();
+        if !name.starts_with("models--") || !name.contains("parakeet") { continue; }
+        let Ok(entries) = std::fs::read_dir(repo.path().join("snapshots")) else { continue };
+        for snapshot in entries.flatten().take(128) {
+            let path = snapshot.path().join(pinned.0);
+            if path.is_file() && verify_file_sha256_sync(&path, pinned.2, pinned.3).unwrap_or(false) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+async fn reuse_handy(model: SpeechModel) -> Option<PathBuf> {
+    if !matches!(model, SpeechModel::ParakeetUltra | SpeechModel::ParakeetTdt) { return None; }
+    tokio::task::spawn_blocking(move || {
+        let roots = [
+            std::env::var_os("HF_HUB_CACHE").map(PathBuf::from),
+            std::env::var_os("HF_HOME").map(|p| PathBuf::from(p).join("hub")),
+            std::env::var_os("USERPROFILE").map(|p| PathBuf::from(p).join(".cache/huggingface/hub")),
+        ];
+        roots.into_iter().flatten().filter(|p| p.is_absolute())
+            .find_map(|root| cached_parakeet(&root, model_file(model)))
+    }).await.ok().flatten()
+}
+
+#[test]
+fn handy_cache_requires_verified_content() {
+    let root = std::env::temp_dir().join(format!("glide-{}", buadive_core::Uuid::new_v4()));
+    let dir = root.join("models--handy-computer--parakeet-ultra-gguf/snapshots/test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.gguf");
+    let pin = ("test.gguf", "", 3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    std::fs::write(&path, b"bad").unwrap();
+    assert!(cached_parakeet(&root, pin).is_none());
+    std::fs::write(&path, b"abc").unwrap();
+    assert_eq!(cached_parakeet(&root, pin), Some(path));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 pub async fn download_model(
     model: SpeechModel,
     progress: impl FnMut(u8) + Send,
 ) -> Result<PathBuf> {
+    if let Some(path) = reuse_handy(model).await { return Ok(path); }
     let dir = models_folder()?;
     let pinned = model_file(model);
     let dest = dir.join(pinned.0);
@@ -603,7 +649,15 @@ pub async fn download(
         !RUNTIME.is_empty(),
         "This CPU needs a locally built speech runtime"
     );
-    let files: Vec<PinnedFile> = RUNTIME.into_iter().chain([model_file(model)]).collect();
+    let pinned = model_file(model);
+    let dest = dir.join(pinned.0);
+    if !dest.exists() {
+        if let Some(cache) = reuse_handy(model).await {
+            // Recheck the local copy in the normal pinned download loop.
+            let _ = tokio::fs::copy(cache, &dest).await;
+        }
+    }
+    let files: Vec<PinnedFile> = RUNTIME.into_iter().chain([pinned]).collect();
     let total = files.iter().map(|f| f.2).sum::<u64>().max(1);
     let mut received = 0u64;
     for (name, url, size, hash) in files {

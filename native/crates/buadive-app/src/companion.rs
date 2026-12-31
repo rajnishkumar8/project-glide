@@ -122,18 +122,18 @@ static ICON_EXTERNAL: Icon = Icon {
 };
 
 // Companion palette. The overlay owns its own colours and text metrics.
-fn bg_void() -> Color { Color::srgb(0x000000) }
-fn bg_sidebar() -> Color { Color::srgb(0x050506) }
-fn bg_surface() -> Color { Color::srgb(0x09090B) }
-fn bg_elevated() -> Color { Color::srgb(0x111113) }
-fn bg_hover() -> Color { Color::srgb(0x1C1C1F) }
-fn bg_code() -> Color { Color::srgb(0x040405) }
-fn border_subtle() -> Color { Color::srgb(0x1D1D20) }
-fn border_strong() -> Color { Color::srgb(0x303034) }
-fn text_primary() -> Color { Color::srgb(0xF4F4F5) }
-fn text_muted() -> Color { Color::srgb(0xB8B8C0) }
-fn text_dim() -> Color { Color::srgb(0x94949D) }
-fn accent() -> Color { Color::srgb(0xE4E4E7) }
+fn bg_void() -> Color { Color::srgb(0x091328) }
+fn bg_sidebar() -> Color { Color::srgb(0x0D1C33) }
+fn bg_surface() -> Color { Color::srgb(0x10213A) }
+fn bg_elevated() -> Color { Color::srgb(0x172E4C) }
+fn bg_hover() -> Color { Color::srgb(0x203E63) }
+fn bg_code() -> Color { Color::srgb(0x0A192D) }
+fn border_subtle() -> Color { Color::srgb(0x243C5D) }
+fn border_strong() -> Color { Color::srgb(0x3B5677) }
+fn text_primary() -> Color { Color::srgb(0xF1F6FF) }
+fn text_muted() -> Color { Color::srgb(0xC2D3E9) }
+fn text_dim() -> Color { Color::srgb(0x9CB5D4) }
+fn accent() -> Color { Color::srgb(0x82C3FF) }
 fn success_color() -> Color { Color::srgb(0x81D7BC) }
 fn warning_color() -> Color { Color::srgb(0xF3AB9E) }
 
@@ -975,6 +975,23 @@ impl CompanionState {
         });
     }
 
+    fn manage_key(&mut self, remember: bool) {
+        #[cfg(windows)]
+        if self.deps.is_some() {
+            self.commit_config(true);
+            let result = if remember {
+                crate::vault::save(&self.cfg_snapshot)
+            } else {
+                crate::vault::forget(&self.cfg_snapshot)
+            };
+            self.toast = Some(match result {
+                Ok(()) if remember => "Saved in Windows Credential Manager".into(),
+                Ok(()) => "Saved key removed. This session stays connected.".into(),
+                Err(e) => e.to_string(),
+            });
+        }
+    }
+
     fn test_current_byok(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
         if self.byok_testing { return; }
@@ -1180,10 +1197,19 @@ impl CompanionState {
         let api = self.cfg_snapshot.accounts.iter_mut()
             .find(|a| a.kind.is_byok() && a.kind == self.cfg_snapshot.provider && a.selected)
             .map_or(&mut self.cfg_snapshot.byok, |a| &mut a.api);
+        if api.openai_base_url != self.openai_url_edit.text.trim() {
+            self.openai_key_edit = TextEdit::new("");
+        }
         api.openai_api_key = self.openai_key_edit.text.trim().to_string();
         api.openai_base_url = self.openai_url_edit.text.trim().to_string();
+        if api.anthropic_base_url != self.anthropic_url_edit.text.trim() {
+            self.anthropic_key_edit = TextEdit::new("");
+        }
         api.anthropic_api_key = self.anthropic_key_edit.text.trim().to_string();
         api.anthropic_base_url = self.anthropic_url_edit.text.trim().to_string();
+        if api.gemini_base_url != self.gemini_url_edit.text.trim() {
+            self.gemini_key_edit = TextEdit::new("");
+        }
         api.gemini_api_key = self.gemini_key_edit.text.trim().to_string();
         api.freebuff_api_key = self.freebuff_key_edit.text.trim().to_string();
         api.gemini_base_url = self.gemini_url_edit.text.trim().to_string();
@@ -1361,6 +1387,7 @@ fn speech_help(model: SpeechModel) -> &'static str {
         SpeechModel::GigaAm => "Russian + English, runs locally",
         SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
         SpeechModel::WhisperUrdu => "Urdu (Pakistan), runs locally",
+        SpeechModel::ParakeetTdt => "Checks your Handy cache before downloading",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
         SpeechModel::Moonshine => "Legacy English model (retired — Cohere 2 Nano recommended)",
     }
@@ -1409,8 +1436,8 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
         }
         1 => {
             center = center.child(crate::art::light(content_width.min(470.), 1.))
-                .child(heading("Set up voice input"))
-                .child(note("Choose a language for local transcription. You can also continue with text."))
+                .child(heading("How would you like to speak?"))
+                .child(note("Choose Handy to reuse a verified TDT model. You can also type."))
                 .child(note("Your chosen model receives commands and screen context."))
                 .child(el().h(6.))
                 .child(
@@ -1423,14 +1450,14 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
         }
         _ => {
             let mut choices = if small { col() } else { row() }.gap(10.).items_center();
-            for provider in s.providers.iter().filter(|p| matches!(p.kind, ProviderKind::Antigravity | ProviderKind::Codex)) {
+            for provider in s.providers.iter().filter(|p| matches!(p.kind, ProviderKind::OpenCode | ProviderKind::Codex)) {
                 choices = choices.child(provider_button(s, provider, k, "welcome"));
             }
             let selected = s.providers.iter().find(|p| p.kind == s.cfg_snapshot.provider && p.installed);
-            center = center.child(logo(84.)).child(heading("You’re in control."))
+            center = center.child(logo(84.)).child(heading("Choose your AI"))
                 .child(note(&format!("{} toggles the microphone. {} ends the task.", s.cfg_snapshot.hotkeys.toggle_notch,
                     if s.cfg_snapshot.hide_notch { "Esc" } else { "Stop on the notch" })))
-                .child(note("Try saying “Open YouTube” or type a task."))
+                .child(note("Choose a connected account or open settings for more providers."))
                 .child(el().h(12.))
                 .child(note(&format!("{}  ·  {}", s.cfg_snapshot.model_pill_label(),
                     match selected {
@@ -4042,6 +4069,13 @@ fn build_byok_config_section(s: &CompanionState, k: &Kit, stack: bool) -> El {
         } else {
             row()
         })
+        .children((cfg!(windows) && kind != ProviderKind::FreebuffByok).then(|| {
+            row().gap(8.0)
+                .child(Button::new("Save key on this PC")
+                    .on_press(|s: &mut CompanionState| s.manage_key(true)).build(k).key("vault-save"))
+                .child(Button::new("Forget saved key")
+                    .on_press(|s: &mut CompanionState| s.manage_key(false)).build(k).key("vault-forget"))
+        }))
         .child(
             row()
                 .w_full()
@@ -4323,7 +4357,19 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         .swap(false, Ordering::SeqCst)
                         | pulse_deps.instance.open_requested();
 
-                    if open_req { pulse_handle.open(); }
+                    if open_req {
+                        let requested = crate::notch::SETTINGS_REQUEST.swap(0, Ordering::AcqRel);
+                        pulse_handle.open();
+                        pulse_handle.update(move |s, _| {
+                            if s.setup_page.is_some() { return; }
+                            if let Some(page) = requested.checked_sub(1) {
+                                s.tab = ActiveTab::Models;
+                                s.settings_page = page;
+                            } else {
+                                s.tab = ActiveTab::Timeline;
+                            }
+                        });
+                    }
                     if (running || listening) && !was_active { crate::notch::wake(); }
                     let pulse_voice = pulse_deps.companion_voice();
                     let next = (pulse_voice.ready, pulse_voice.listening, pulse_voice.last_error.clone());
@@ -4634,7 +4680,7 @@ mod tests {
         rt.frame(0.1);
         let cfg = &rt.state.cfg_snapshot;
         assert_eq!(cfg.byok.openai_base_url, "https://api.aimlapi.com/v1");
-        assert_eq!(cfg.byok.openai_api_key, "test-key");
+        assert!(cfg.byok.openai_api_key.is_empty(), "Changing servers must discard credentials");
         assert_eq!(cfg.model, "openai/gpt-4.1-mini");
         assert_eq!(cfg.provider, ProviderKind::OpenAiByok);
     }

@@ -408,7 +408,11 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            handle_notch_click(hwnd, x, y);
+            let handled = state_slot().lock().as_ref().is_some_and(|st| {
+                !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact
+                    && quick::click(x as f32/st.scale.max(0.5), y as f32/st.scale.max(0.5), st)
+            });
+            if handled { render_and_present(hwnd); } else { handle_notch_click(hwnd, x, y); }
             LRESULT(0)
         }
         WM_RBUTTONUP => {
