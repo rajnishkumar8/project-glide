@@ -3,7 +3,7 @@
 ## Stage 0 — Foundation
 - Rust core with cancellation generations, explicit modes, typed action requests and fail-closed validation.
 - Default to dry-run until an execution driver is tested.
-- Unit tests and Windows CI; no API keys in source or logs.
+- Unit tests and Windows, macOS and Linux compile/test CI; no API keys in source or logs.
 
 ## Stage 1 — Windows executor
 - Win32 window discovery, UI Automation control patterns, safe input fallback, per-action foreground checks and outcome verification.
@@ -45,3 +45,10 @@
 4. Demonstrate 20 deterministic cross-app workflows and record failures.
 5. Benchmark on physical 4 GB and 8 GB devices.
 6. Review licenses of all dependencies, model weights and distribution terms.
+
+## Stage 7 - Native macOS and Linux expansion
+- Implement adapters against the portable core contracts without replacing the Windows driver.
+- Introduce capability discovery and per-platform permissions, native installers and interactive tests.
+- Prioritize macOS and Linux Wayland support; evaluate X11 separately.
+- Keep common model, planning, session, browser and workflow code shared.
+- Validate each platform on real devices; unsupported capabilities must be clearly reported.

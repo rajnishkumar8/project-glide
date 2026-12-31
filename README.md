@@ -1,24 +1,41 @@
 # Project Glide
 
-**Working name.** A lightweight, Windows-first AI desktop agent built in Rust. The project is private during development; public release and final branding will be decided later.
+**Working name.** A lightweight, Windows-first desktop AI agent in Rust, with macOS and Linux planned. The repository is private during development.
 
 ## Product goals
-- Natural voice and text interaction, with immediate interruption and user takeover.
-- Native Windows execution through explicitly authorized actions.
-- Live, session-scoped screen awareness and original visual annotations.
-- Bring-your-own-key hosted APIs, plus optional self-hosted endpoints.
-- Free-tier-first configuration; never silently fall back to a paid endpoint.
+- Voice and text interaction, locally enforced stop and user takeover.
+- Native, explicitly authorized computer actions.
+- Session-scoped screen awareness and original visual annotations.
+- Bring-your-own-key hosted APIs (open-weight and proprietary), and optional self-hosted endpoints.
+- Free-tier-first configuration; never silently fall back to paid API usage.
 - No mandatory large model downloads, central backend or bundled API secrets.
 
-## Current status
-Version 0.1.0 is an initial, dependency-free Rust prototype of the session cancellation and execution gate. It is not yet a functioning AI desktop controller and has not been compiled on this machine.
+## Architecture
 
-## Build and test
-Install stable Rust for Windows (MSVC) and the Windows SDK / C++ build tools. Then run:
+The Cargo workspace separates operating-system-neutral logic from native adapters:
+
+| Component | Responsibility |
+| --- | --- |
+| glide-core | Session lifecycle, action contracts, execution gate and model pricing policy |
+| glide-platform-windows | Native Win32 driver |
+| glide-cli | Developer entry point; selects the platform adapter |
+
+Future macOS and Linux adapters will implement the same core contract. See [architecture](docs/ARCHITECTURE.md) and [roadmap](docs/ROADMAP.md).
+
+## Current status
+
+Version 0.2.0 contains source code for window discovery and allowlisted Notepad/Calculator launch on Windows, plus portable session and provider-policy unit tests. Native execution and tests have not yet been compiled or verified. Voice, network providers, overlays and general desktop automation are planned, not implemented.
+
+## Development
+
+Install stable Rust (MSVC host on Windows) and the C++ build tools with Windows SDK. No full Visual Studio IDE or local LLM is required.
 
 ```powershell
-cargo test
-cargo run
+cargo test --workspace
+cargo build --workspace
+cargo run -- inspect
+cargo run -- windows
+cargo run -- open notepad
 ```
 
-See [roadmap](docs/ROADMAP.md) for phases and acceptance criteria.
+The last three commands inspect the active window, list visible window titles, or explicitly open Notepad, respectively. On macOS and Linux the portable core can be built and tested, but native actions are not implemented yet.

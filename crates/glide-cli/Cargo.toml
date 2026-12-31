@@ -1,0 +1,11 @@
+[package]
+name = "glide-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+glide-core = { path = "../glide-core" }
+
+[target.'cfg(windows)'.dependencies]
+glide-platform-windows = { path = "../glide-platform-windows" }

@@ -1,8 +1,9 @@
-[package]
-name = "project-glide"
-version = "0.1.0"
+[workspace]
+resolver = "2"
+members = ["crates/glide-core", "crates/glide-platform-windows", "crates/glide-cli"]
+default-members = ["crates/glide-cli"]
+
+[workspace.package]
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-description = "Windows-first, model-independent desktop AI agent"
-
-[dependencies]
