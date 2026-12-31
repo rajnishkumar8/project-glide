@@ -28,8 +28,9 @@ jobs:
       - name: Verify Windows CLI without opening applications
         if: runner.os == 'Windows'
         run: |
-          $help = & .\target\release\glide-cli.exe
-          if ($LASTEXITCODE -ne 0 -or $help -notmatch 'Commands') { throw 'CLI check failed' }
+          $helpText = (& .\target\release\glide-cli.exe) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "CLI exited with code $LASTEXITCODE" }
+          if ($helpText -notmatch '(?m)^Commands:') { throw "Missing commands in CLI help: $helpText" }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows' && github.event_name != 'pull_request'
         with:
