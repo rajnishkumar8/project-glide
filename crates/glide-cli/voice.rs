@@ -98,94 +98,63 @@ function Dec([string]$b64) { [Text.Encoding]::UTF8.GetString([Convert]::FromBase
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
 $synth.SetOutputToDefaultAudioDevice()
 $rec = $null
+$recErr = $null
 try {
     $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine
     $rec.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new())
     $rec.SetInputToDefaultAudioDevice()
     $rec.InitialSilenceTimeout = [TimeSpan]::FromSeconds(8)
-    $rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(700)
+    $rec.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(800)
 } catch {
     $rec = $null
+    $recErr = $_.Exception.Message
 }
 
-if ($null -ne $rec) {
-    Register-ObjectEvent -InputObject $rec -EventName SpeechDetected -SourceIdentifier G_START | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName SpeechHypothesized -SourceIdentifier G_PART | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName SpeechRecognized -SourceIdentifier G_FINAL | Out-Null
-    Register-ObjectEvent -InputObject $rec -EventName RecognizeCompleted -SourceIdentifier G_LEND | Out-Null
-}
-Register-ObjectEvent -InputObject $synth -EventName SpeakCompleted -SourceIdentifier G_SDONE | Out-Null
-
-$readTask = [Console]::In.ReadLineAsync()
-$gotFinal = $false
 Emit 'READY'
 
 while ($true) {
-    if ($readTask.IsCompleted) {
-        $line = $readTask.Result
-        if ($null -eq $line) { break }
-        $readTask = [Console]::In.ReadLineAsync()
-        if ($line -eq 'QUIT') { break }
-        elseif ($line -eq 'STOP') {
+    $line = [Console]::In.ReadLine()
+    if ($null -eq $line -or $line -eq 'QUIT') { break }
+    if ($line -eq 'STOP') {
+        $synth.SpeakAsyncCancelAll()
+        Emit 'STOPPED'
+    }
+    elseif ($line -eq 'LISTEN') {
+        if ($null -eq $rec) {
+            $msg = 'Microphone or Windows speech recognition unavailable'
+            if ($recErr) { $msg = $msg + ': ' + $recErr }
+            Emit ('ERR ' + (Enc $msg))
+        } else {
             $synth.SpeakAsyncCancelAll()
-            if ($null -ne $rec) { $rec.RecognizeAsyncCancel() }
-            Emit 'STOPPED'
-        }
-        elseif ($line -eq 'LISTEN') {
-            if ($null -eq $rec) {
-                Emit ('ERR ' + (Enc 'Microphone or Windows speech recognition unavailable'))
-            } else {
-                $synth.SpeakAsyncCancelAll()
-                $rec.RecognizeAsyncCancel()
-                $gotFinal = $false
-                try {
-                    $rec.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Single)
-                } catch {
-                    Emit ('ERR ' + (Enc 'Could not start listening. Check microphone access.'))
-                }
-            }
-        }
-        elseif ($line.StartsWith('SPEAK ')) {
-            $payload = $line.Substring(6)
+            Emit 'SPEECH_START'
             try {
-                $text = Dec $payload
-                if ($text.Length -gt 0) {
-                    $synth.SpeakAsync($text) | Out-Null
-                    Emit 'SPEAKING'
+                $result = $rec.Recognize([TimeSpan]::FromSeconds(12))
+                if ($null -ne $result -and $result.Text) {
+                    Emit ('FINAL ' + (Enc $result.Text))
                 } else {
-                    Emit 'SPEAK_DONE'
+                    Emit 'FINAL '
                 }
             } catch {
-                Emit ('ERR ' + (Enc 'Could not synthesize speech'))
+                Emit ('ERR ' + (Enc ('Speech error: ' + $_.Exception.Message)))
             }
         }
     }
-    foreach ($ev in (Get-Event)) {
-        $id = $ev.SourceIdentifier
-        $args = $ev.SourceEventArgs
-        Remove-Event -EventIdentifier $ev.EventIdentifier -ErrorAction SilentlyContinue
-        if ($id -eq 'G_START') { Emit 'SPEECH_START' }
-        elseif ($id -eq 'G_PART' -and $args.Result) { Emit ('PARTIAL ' + (Enc $args.Result.Text)) }
-        elseif ($id -eq 'G_FINAL' -and $args.Result) {
-            $gotFinal = $true
-            Emit ('FINAL ' + (Enc $args.Result.Text))
-        }
-        elseif ($id -eq 'G_LEND') {
-            if (-not $gotFinal -and -not $args.Cancelled) {
-                Emit 'FINAL '
+    elseif ($line.StartsWith('SPEAK ')) {
+        $payload = $line.Substring(6)
+        try {
+            $text = Dec $payload
+            if ($text.Length -gt 0) {
+                Emit 'SPEAKING'
+                $synth.Speak($text)
             }
-            Emit 'LISTEN_END'
-        }
-        elseif ($id -eq 'G_SDONE') {
-            if (-not $args.Cancelled) { Emit 'SPEAK_DONE' }
+            Emit 'SPEAK_DONE'
+        } catch {
+            Emit ('ERR ' + (Enc ('Speech playback error: ' + $_.Exception.Message)))
         }
     }
-    Start-Sleep -Milliseconds 20
 }
 
 $synth.SpeakAsyncCancelAll()
-if ($null -ne $rec) { $rec.RecognizeAsyncCancel() }
-Get-EventSubscriber | Unregister-Event -ErrorAction SilentlyContinue
 if ($null -ne $rec) { $rec.Dispose() }
 $synth.Dispose()
 "#;
@@ -209,16 +178,29 @@ $synth.Dispose()
                 .args(["-NoProfile", "-NonInteractive", "-Command", WORKER_SCRIPT])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()?;
             let stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
             let stdout = child.stdout.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+            let stderr = child.stderr.take();
             let (tx, rx) = mpsc::channel();
+            let tx_err = tx.clone();
+            if let Some(err_stream) = stderr {
+                thread::spawn(move || {
+                    let reader = BufReader::new(err_stream);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let msg = line.trim();
+                        if !msg.is_empty() {
+                            let _ = tx_err.send(VoiceEvent::Error(format!("Speech worker: {msg}")));
+                            break;
+                        }
+                    }
+                });
+            }
             thread::spawn(move || {
                 let reader = BufReader::new(stdout);
                 for line in reader.lines().map_while(Result::ok) {
                     let ev = if line == "READY" {
-                        // Internal ready signal mapped silently to no-op below via empty partial? Better: handle dedicated channel? Actually skip READY cleanly with Stopped=no.
                         continue;
                     } else if line == "SPEECH_START" {
                         VoiceEvent::SpeechStart
@@ -306,7 +288,9 @@ $synth.Dispose()
         pub fn stop(&mut self) {
             self.speak_queue.clear();
             self.speaking = false;
-            let _ = self.send_line("STOP");
+            self.warm = false;
+            let _ = self.child.kill();
+            let _ = self.child.wait();
         }
 
         pub fn poll(&mut self) -> Vec<VoiceEvent> {
