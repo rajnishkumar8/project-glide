@@ -35,6 +35,8 @@ use platform::{ensure_timer, escape_down, hide, present, run_notch_window, Windo
 const IDLE_W: i32 = 280;
 pub(crate) static SETTINGS_REQUEST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
+#[cfg(windows)]
+mod quick;
 const FLOATING_GAP: f32 = 10.0;
 const IDLE_H: i32 = 42;
 const COMPACT_W: i32 = 342;
@@ -849,6 +851,13 @@ fn render_and_present(hwnd: Window) {
         st.font_reg,
         st.font_bold,
     ) {
+        #[cfg(windows)]
+        let frame = if st.expanded || !compact {
+            quick::close();
+            frame
+        } else {
+            quick::attach(frame, st.scale, &st.shared.config.read())
+        };
         present(hwnd, &frame, st.scale, rows.floating);
     }
 }
@@ -2026,6 +2035,15 @@ pub fn preview(path: &str) -> Result<()> {
 
     // Render sleek monotone Compact Notch previews (including expandable/hideable output drawer!)
     let stem = path.trim_end_matches(".png");
+    #[cfg(windows)]
+    {
+        let sample = NotchRows { compact: true, listening: false, output: "", ..rows };
+        let bar = paint_notch(0., 0., 1.5, &levels, &sample, None, None, false, false, false,
+            regular, bold).ok_or_else(|| anyhow!("Could not render preview"))?;
+        quick::paint(&bar, 1.5, &AppConfig::default(), 1)
+            .ok_or_else(|| anyhow!("Could not render settings"))?
+            .save_png(format!("{stem}-settings.png"))?;
+    }
     let compact_samples = [
         (
             "compact-speaking",
