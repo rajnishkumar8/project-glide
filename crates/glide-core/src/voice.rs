@@ -68,6 +68,121 @@ pub fn is_speech_rms(samples: &[i16], threshold: f32) -> bool {
     rms >= f64::from(threshold)
 }
 
+/// Standard sample rate required by transcribe.cpp and Whisper/Parakeet models.
+pub const SPEECH_SAMPLE_RATE: u32 = 16_000;
+/// Hard cap of 30 seconds of 16 kHz mono audio so a stuck mic never grows unboundedly.
+pub const MAX_CAPTURE_SAMPLES: usize = (SPEECH_SAMPLE_RATE as usize) * 30;
+
+/// Normalized RMS microphone level in `[0.0, 1.0]` scaled for visual metering.
+pub fn rms_level(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples
+        .iter()
+        .map(|&s| {
+            let n = f64::from(s) / f64::from(i16::MAX);
+            n * n
+        })
+        .sum();
+    let rms = (sum_sq / samples.len() as f64).sqrt();
+    // Apply gentle gain so normal speech (~0.04–0.20 RMS) reads clearly on a 0–100% bar.
+    (rms * 4.5).clamp(0.0, 1.0) as f32
+}
+
+/// Converts mono 16-bit PCM into normalized float32 samples in `[-1.0, 1.0]`.
+pub fn pcm16_to_f32(samples: &[i16]) -> Vec<f32> {
+    samples
+        .iter()
+        .map(|&s| (f32::from(s) / 32768.0).clamp(-1.0, 1.0))
+        .collect()
+}
+
+/// Encodes mono 16-bit PCM as a standard 44-byte RIFF/WAVE payload.
+pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+    out.extend_from_slice(&2u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        out.extend_from_slice(&s.to_le_bytes());
+    }
+    out
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpeechModelInfo {
+    pub name: String,
+    pub source: String,
+    pub path: String,
+    pub size_mb: u64,
+}
+
+/// Picks the preferred GGUF model index (prefers Parakeet TDT models automatically).
+pub fn preferred_model_index(models: &[SpeechModelInfo]) -> Option<usize> {
+    if models.is_empty() {
+        return None;
+    }
+    models
+        .iter()
+        .position(|m| m.name.to_lowercase().contains("parakeet"))
+        .or(Some(0))
+}
+
+/// Scans a directory for `.gguf` speech model files without descending into unrelated folders.
+pub fn scan_gguf_dir(dir: &std::path::Path, source: &str) -> Vec<SpeechModelInfo> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                for sub in sub_entries.flatten() {
+                    let sub_path = sub.path();
+                    if let Some(info) = gguf_info(&sub_path, source) {
+                        found.push(info);
+                    }
+                }
+            }
+        } else if let Some(info) = gguf_info(&path, source) {
+            found.push(info);
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+fn gguf_info(path: &std::path::Path, source: &str) -> Option<SpeechModelInfo> {
+    let ext = path.extension()?.to_str()?;
+    if !ext.eq_ignore_ascii_case("gguf") || !path.is_file() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    // Ignore tiny/corrupt stub files under 1 MiB.
+    if meta.len() < 1_048_576 {
+        return None;
+    }
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    Some(SpeechModelInfo {
+        name,
+        source: source.to_owned(),
+        path: path.to_string_lossy().into_owned(),
+        size_mb: meta.len() / 1_048_576,
+    })
+}
+
 /// Splits text into bounded sentence-friendly chunks so TTS can start speaking
 /// the first phrase immediately instead of waiting to synthesize the entire reply.
 pub fn split_speak_chunks(text: &str, max_chars: usize) -> Vec<String> {
@@ -340,5 +455,40 @@ mod tests {
         assert!(listen_stop.cancelled());
         assert_eq!(session.state(), &VoiceState::Idle);
         assert!(session.begin_listening(VoiceMode::SingleUtterance).is_err());
+    }
+
+    #[test]
+    fn rms_meter_and_wav_header_are_valid() {
+        assert_eq!(rms_level(&[]), 0.0);
+        assert_eq!(rms_level(&[0; 160]), 0.0);
+        let level = rms_level(&[4000; 160]);
+        assert!(level > 0.4 && level <= 1.0);
+        assert_eq!(pcm16_to_f32(&[0, 16384, -32768]), vec![0.0, 0.5, -1.0]);
+
+        let wav = encode_wav_pcm16(&[100, -100], SPEECH_SAMPLE_RATE);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(&wav[36..40], b"data");
+        assert_eq!(wav.len(), 44 + 4);
+    }
+
+    #[test]
+    fn prefers_parakeet_model_automatically() {
+        let models = vec![
+            SpeechModelInfo {
+                name: "whisper-small".into(),
+                source: "Handy".into(),
+                path: "a.gguf".into(),
+                size_mb: 480,
+            },
+            SpeechModelInfo {
+                name: "parakeet-tdt-0.6b-v3-Q8_0".into(),
+                source: "Handy".into(),
+                path: "b.gguf".into(),
+                size_mb: 640,
+            },
+        ];
+        assert_eq!(preferred_model_index(&models), Some(1));
+        assert_eq!(preferred_model_index(&[]), None);
     }
 }

@@ -48,10 +48,18 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
         shell: pwsh
         run: |
+          $url = "https://github.com/handy-computer/transcribe.cpp/releases/download/v0.6.0/transcribe-native-0.6.0-windows-x86_64-cpu-vulkan.tar.gz"
+          $expected = "d30604227513b5b6545544940806379b5d4e2349efd47265d4db6611cdab453f"
+          Invoke-WebRequest -Uri $url -OutFile transcribe-runtime.tar.gz
+          $actual = (Get-FileHash -Path transcribe-runtime.tar.gz -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "SHA256 mismatch: expected $expected, got $actual" }
+          New-Item -ItemType Directory -Force -Path target/release/transcribe | Out-Null
+          tar -xzf transcribe-runtime.tar.gz -C target/release/transcribe --strip-components=1
           Copy-Item LICENSE, README.md target/release/
           Compress-Archive -Path `
             target/release/glide.exe, `
             target/release/glide-cli.exe, `
+            target/release/transcribe, `
             target/release/LICENSE, `
             target/release/README.md `
             -DestinationPath glide-windows-x64.zip -Force
