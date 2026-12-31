@@ -2103,7 +2103,7 @@ fn main() -> eframe::Result<()> {
                     0
                 };
                 app.accounts[5].model = codex::FREE.into();
-                app.planning = cfg!(windows);
+                app.planning = false;
                 #[cfg(windows)]
                 app.load_saved_keys();
                 app.refresh_hardware();
