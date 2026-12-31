@@ -2,6 +2,8 @@
 pub mod provider;
 pub mod input;
 pub mod agent;
+pub mod credentials;
+pub mod voice;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

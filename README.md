@@ -2,13 +2,13 @@
 
 **A Windows desktop agent with local execution and a choice of AI providers.**
 
-[![Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml/badge.svg?branch=feature%2Fwindows-workbench)](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml) · [MIT license](LICENSE) · [Architecture](docs/ARCHITECTURE.md) · [Test evidence](docs/ACCEPTANCE.md) · [Roadmap](docs/ROADMAP.md)
+[![Rust checks](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml) · [MIT license](LICENSE) · [Architecture](docs/ARCHITECTURE.md) · [Test evidence](docs/ACCEPTANCE.md) · [Roadmap](docs/ROADMAP.md)
 
 Glide can search a document that’s already open, check window titles, inspect the focused control and operate supported Windows apps. Routine commands run on your computer. For other requests, a model can propose one action at a time. Glide displays the action for review and checks its result locally.
 
 ## Start on Windows
 
-Download **glide-Windows-X64** from a successful [build](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml). Extract both executables to the same directory and open **glide.exe**. Builds are unsigned. No Python, Rust, API key or model download is needed for local commands.
+Download **glide-windows-x64.zip** (and verify with `SHA256SUMS`) from the latest [GitHub Release](https://github.com/rajnishkumar8/project-glide/releases), or grab the latest **glide-Windows-X64** artifact from a successful [build](https://github.com/rajnishkumar8/project-glide/actions/workflows/ci.yml). Extract both executables to the same directory and open **glide.exe**. Builds are unsigned. No Python, Rust, API key or model download is needed for local commands.
 
 ### Try a document search
 
@@ -36,12 +36,12 @@ Open **Connections** to select a provider. Requests use the selected account’s
 | OpenCode | Default when the Windows npm CLI is detected. Choose a listed `opencode/*-free` or `opencode-go/*` model. The CLI owns authentication and may retain archived sessions. |
 | Codex | Sign in through the official CLI with ChatGPT. Glide checks the login before starting an ephemeral read-only request. |
 | Ollama | Enter a model ID for the local service at 127.0.0.1:11434. |
-| OpenAI or Groq | Enter a model ID and session API key. Confirm potential charges per send. |
+| OpenAI or Groq | Enter a model ID and API key (memory-only by default, or opt-in encrypted storage in Windows Credential Manager). Confirm potential charges per send. |
 | Custom | Use an OpenAI-compatible chat completions URL with HTTPS or loopback HTTP. |
 
 Set `GLIDE_OPENCODE` or `GLIDE_CODEX` to an absolute executable path for nonstandard installations. The CLI integrations start a new process per request. Response time and usage limits depend on the provider.
 
-**Desktop agent** sends the goal and compact step history to one provider. Review predicates carefully. A check result reveals whether a phrase was found. Raw screenshots, OCR text and window lists stay local. **Chat** with Desktop agent unchecked can compare multiple selected services. Dictation uses Windows speech recognition and requires review before sending.
+**Desktop agent** sends the goal and compact step history to one provider. Review predicates carefully. A check result reveals whether a phrase was found. Raw screenshots, OCR text and window lists stay local. **Chat** with Desktop agent unchecked can compare multiple selected services. Voice uses a warm persistent Windows speech worker with live partial transcripts, sentence-chunked **Talk back** playback, mute, and instant Stop/Esc cancellation. Dictation requires review before sending.
 
 ## Scope
 
