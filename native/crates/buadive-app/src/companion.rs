@@ -3120,8 +3120,12 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
                             return;
                         }
                         let cfg = &s.cfg_snapshot;
-                        let key = cfg.account(&ProviderKind::GeminiByok)
-                            .map_or(&cfg.byok, |a| &a.api).gemini_api_key.clone();
+                        let api = cfg.account(&ProviderKind::GeminiByok).map_or(&cfg.byok, |a| &a.api);
+                        if !api.gemini_base_url.trim().is_empty() {
+                            s.toast = Some("Live requires a direct Google account.".into());
+                            return;
+                        }
+                        let key = api.gemini_api_key.clone();
                         d.voice.stop_listening();
                         if let Err(e) = crate::gemini_live::start(key, cfg.voice.input_device.clone(), d.hub.clone()) {
                             s.toast = Some(e.to_string());

@@ -623,10 +623,11 @@ fn tick_notch_animation(hwnd: Window) {
         #[cfg(unix)]
         update_caption(st);
         let live = live_status(st);
-        if live.running
+        if (live.running || crate::gemini_live::active())
             && !buadive_cursor::is_synthetic_escape_active()
             && escape_down()
         {
+            crate::gemini_live::stop();
             let _ = buadive_cursor::emergency_release_all_inputs();
             st.shared.harness.lens.clear();
             st.shared.hub.request_cancel();
