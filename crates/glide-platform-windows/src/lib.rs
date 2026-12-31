@@ -1,6 +1,7 @@
 //! Native Windows driver. The portable core has no Win32 dependencies.
 #![cfg(windows)]
 pub mod perception;
+pub mod credentials;
 pub mod native;
 use glide_core::{Action, App, DriverError, Outcome, PlatformDriver, WindowInfo};
 use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt, path::PathBuf, process::Command};

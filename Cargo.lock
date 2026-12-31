@@ -762,7 +762,7 @@ dependencies = [
 
 [[package]]
 name = "glide-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "glide-core",
@@ -774,14 +774,14 @@ dependencies = [
 
 [[package]]
 name = "glide-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "glide-platform-windows"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "glide-core",
  "windows",

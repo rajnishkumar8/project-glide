@@ -4,6 +4,6 @@ members = ["crates/glide-core", "crates/glide-platform-windows", "crates/glide-c
 default-members = ["crates/glide-cli"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"

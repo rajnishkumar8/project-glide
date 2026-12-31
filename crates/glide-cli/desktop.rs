@@ -5,19 +5,40 @@ mod local;
 mod plan;
 #[cfg(all(test, windows))]
 mod subscription_test;
+mod voice;
+
 use eframe::egui;
+use egui::{Color32 as Color, CornerRadius, Frame, RichText as Text, Stroke};
 use glide_core::agent::{Decision, Evidence, Task, Tool};
 use glide_core::provider::*;
+#[cfg(windows)]
+use glide_core::voice::VoiceMode;
+use glide_core::voice::{VoiceSession, VoiceState};
 use serde_json::{json, Value};
 use std::{io::Read, sync::mpsc, time::Duration};
 
-const SERVICES: [(&str, &str); 6] = [
-    ("Ollama", "http://127.0.0.1:11434/v1/chat/completions"),
-    ("OpenAI", "https://api.openai.com/v1/chat/completions"),
-    ("Groq", "https://api.groq.com/openai/v1/chat/completions"),
-    ("Custom", ""),
-    ("Codex · ChatGPT", ""),
-    ("OpenCode", ""),
+const SERVICES: [(&str, &str, &str, &str); 6] = [
+    (
+        "Ollama",
+        "http://127.0.0.1:11434/v1/chat/completions",
+        "Local",
+        "ollama",
+    ),
+    (
+        "OpenAI",
+        "https://api.openai.com/v1/chat/completions",
+        "API",
+        "openai",
+    ),
+    (
+        "Groq",
+        "https://api.groq.com/openai/chat/completions",
+        "API",
+        "groq",
+    ),
+    ("Custom", "", "API", "custom"),
+    ("Codex · ChatGPT", "", "CLI", "codex"),
+    ("OpenCode", "", "CLI", "opencode"),
 ];
 
 #[derive(Default, Clone)]
@@ -26,6 +47,150 @@ struct Account {
     key: String,
     endpoint: String,
     selected: bool,
+    saved_in_vault: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Assistant,
+    Tools,
+    Connections,
+}
+
+struct Palette {
+    bg: Color,
+    bar: Color,
+    surface: Color,
+    surface_alt: Color,
+    border: Color,
+    text: Color,
+    muted: Color,
+    accent: Color,
+    accent_dim: Color,
+    accent_ink: Color,
+    danger: Color,
+    danger_bg: Color,
+    warn: Color,
+    warn_bg: Color,
+    ok: Color,
+    overlay_bg: Color,
+}
+
+impl Palette {
+    fn dark() -> Self {
+        Self {
+            bg: Color::from_rgb(11, 15, 20),
+            bar: Color::from_rgb(15, 20, 28),
+            surface: Color::from_rgb(20, 27, 36),
+            surface_alt: Color::from_rgb(27, 36, 48),
+            border: Color::from_rgb(40, 52, 68),
+            text: Color::from_rgb(237, 242, 247),
+            muted: Color::from_rgb(139, 155, 176),
+            accent: Color::from_rgb(45, 212, 191),
+            accent_dim: Color::from_rgb(17, 56, 54),
+            accent_ink: Color::from_rgb(7, 26, 24),
+            danger: Color::from_rgb(248, 113, 113),
+            danger_bg: Color::from_rgb(56, 24, 28),
+            warn: Color::from_rgb(251, 191, 36),
+            warn_bg: Color::from_rgb(52, 40, 18),
+            ok: Color::from_rgb(52, 211, 153),
+            overlay_bg: Color::from_rgba_unmultiplied(15, 21, 30, 232),
+        }
+    }
+
+    fn light() -> Self {
+        Self {
+            bg: Color::from_rgb(243, 246, 249),
+            bar: Color::from_rgb(255, 255, 255),
+            surface: Color::from_rgb(255, 255, 255),
+            surface_alt: Color::from_rgb(236, 241, 246),
+            border: Color::from_rgb(212, 220, 230),
+            text: Color::from_rgb(18, 28, 38),
+            muted: Color::from_rgb(92, 108, 125),
+            accent: Color::from_rgb(13, 148, 136),
+            accent_dim: Color::from_rgb(209, 244, 238),
+            accent_ink: Color::WHITE,
+            danger: Color::from_rgb(220, 38, 38),
+            danger_bg: Color::from_rgb(254, 226, 226),
+            warn: Color::from_rgb(180, 115, 8),
+            warn_bg: Color::from_rgb(254, 243, 199),
+            ok: Color::from_rgb(5, 150, 105),
+            overlay_bg: Color::from_rgba_unmultiplied(245, 249, 253, 236),
+        }
+    }
+}
+
+fn apply_theme(ctx: &egui::Context, dark: bool) {
+    let p = if dark {
+        Palette::dark()
+    } else {
+        Palette::light()
+    };
+    let mut visuals = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    visuals.panel_fill = p.bg;
+    visuals.window_fill = p.surface;
+    visuals.extreme_bg_color = p.surface_alt;
+    visuals.faint_bg_color = p.surface_alt;
+    visuals.override_text_color = Some(p.text);
+    visuals.selection.bg_fill = p.accent_dim;
+    visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.noninteractive.bg_fill = p.surface;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, p.text);
+    visuals.widgets.inactive.bg_fill = p.surface_alt;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.bg_fill = p.accent_dim;
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.bg_fill = p.accent_dim;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
+    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    ctx.set_visuals(visuals);
+    ctx.style_mut(|s| {
+        s.spacing.button_padding = egui::vec2(12.0, 7.0);
+        s.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        s.spacing.text_edit_width = 240.0;
+    });
+}
+
+fn card(p: &Palette) -> Frame {
+    Frame::new()
+        .fill(p.surface)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(16)
+}
+
+fn chip(ui: &mut egui::Ui, label: &str, fg: Color, bg: Color) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(20))
+        .inner_margin(egui::Margin::symmetric(9, 3))
+        .show(ui, |ui| {
+            ui.label(Text::new(label).size(11.0).strong().color(fg));
+        });
+}
+
+fn primary_btn<'a>(label: &str, p: &Palette) -> egui::Button<'a> {
+    egui::Button::new(Text::new(label).color(p.accent_ink).strong())
+        .fill(p.accent)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(9))
+        .min_size(egui::vec2(112.0, 34.0))
+}
+
+fn ghost_btn<'a>(label: &str, p: &Palette) -> egui::Button<'a> {
+    egui::Button::new(Text::new(label).color(p.text))
+        .fill(p.surface_alt)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(9))
+        .min_size(egui::vec2(0.0, 32.0))
 }
 
 fn endpoint(raw: &str) -> Result<String, &'static str> {
@@ -68,7 +233,7 @@ fn decode(reader: impl Read) -> Result<String, &'static str> {
 impl TextProvider for Client {
     type Error = &'static str;
     fn complete(&mut self, profile: &Profile, prompt: &str) -> Result<String, Self::Error> {
-        let (name, url) = SERVICES[self.service];
+        let (name, url, _, _) = SERVICES[self.service];
         if profile.id != name || profile.model.provider != name {
             return Err("Account mismatch");
         }
@@ -146,66 +311,107 @@ fn ask(mut client: Client, model: String, prompt: String, paid: bool) -> Result<
         })
 }
 
-#[cfg(windows)]
-mod speech {
-    use std::{
-        io::Write,
-        os::windows::process::CommandExt,
-        process::{Child, Command, Stdio},
-    };
-    pub fn start(text: Option<&str>) -> std::io::Result<Child> {
-        let root = std::env::var_os("SystemRoot").ok_or(std::io::ErrorKind::NotFound)?;
-        let exe =
-            std::path::PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let script = if text.is_some() {
-            r#"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; [Console]::InputEncoding=[Text.UTF8Encoding]::new($false); $s=New-Object System.Speech.Synthesis.SpeechSynthesizer; $s.Speak([Console]::In.ReadToEnd())"#
-        } else {
-            r#"$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Speech; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $r=New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new()); $r.SetInputToDefaultAudioDevice(); $r.InitialSilenceTimeout=[TimeSpan]::FromSeconds(6); $v=$r.Recognize(); if(!$v){exit 1}; [Console]::Write($v.Text)"#
-        };
-        let mut child = Command::new(exe)
-            .creation_flags(0x08000000)
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        if let Some(value) = text {
-            let mut input = child.stdin.take().unwrap();
-            let data: String = value.chars().take(3000).collect();
-            std::thread::spawn(move || {
-                let _ = input.write_all(data.as_bytes());
-            });
-        }
-        Ok(child)
-    }
-}
-
-#[derive(Default)]
 struct Glide {
     service: usize,
     accounts: [Account; 6],
     cancel: glide_core::input::Stop,
     since: Option<std::time::Instant>,
     paid: bool,
-    config: bool,
+    tab: Tab,
+    dark_mode: bool,
     planning: bool,
     proposal: Vec<String>,
     task: Task,
     next_action: Option<Decision>,
     local_followup: bool,
-    continuous: bool,
+    voice_session: VoiceSession,
+    #[cfg(windows)]
+    voice_worker: Option<voice::VoiceWorker>,
     #[cfg(windows)]
     run: Option<Run>,
     prompt: String,
     answer: String,
     status: String,
+    copied_flash: Option<std::time::Instant>,
     overlay: bool,
     pending: Vec<(&'static str, mpsc::Receiver<Result<String, String>>)>,
-    #[cfg(windows)]
-    speech: Option<(std::process::Child, bool, std::time::Instant)>,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Self {
+            service: 0,
+            accounts: Default::default(),
+            cancel: glide_core::input::Stop::default(),
+            since: None,
+            paid: false,
+            tab: Tab::Assistant,
+            dark_mode: true,
+            planning: false,
+            proposal: Vec::new(),
+            task: Task::default(),
+            next_action: None,
+            local_followup: false,
+            voice_session: VoiceSession::default(),
+            #[cfg(windows)]
+            voice_worker: None,
+            #[cfg(windows)]
+            run: None,
+            prompt: String::new(),
+            answer: String::new(),
+            status: String::new(),
+            copied_flash: None,
+            overlay: false,
+            pending: Vec::new(),
+        }
+    }
 }
 
 impl Glide {
+    #[cfg(windows)]
+    fn load_saved_keys(&mut self) {
+        use glide_core::credentials::CredentialStore;
+        let store = glide_platform_windows::credentials::WindowsCredentialStore;
+        for (i, (_, _, _, slug)) in SERVICES.iter().enumerate() {
+            if !(1..=3).contains(&i) {
+                continue;
+            }
+            if let Ok(Some(key)) = store.load(slug) {
+                self.accounts[i].key = key;
+                self.accounts[i].saved_in_vault = true;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    fn save_key_to_vault(&mut self, index: usize) {
+        use glide_core::credentials::CredentialStore;
+        let mut store = glide_platform_windows::credentials::WindowsCredentialStore;
+        let slug = SERVICES[index].3;
+        match store.save(slug, &self.accounts[index].key) {
+            Ok(()) => {
+                self.accounts[index].saved_in_vault = true;
+                self.status = format!("Saved {} key in Windows Credential Manager.", SERVICES[index].0);
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn delete_key_from_vault(&mut self, index: usize) {
+        use glide_core::credentials::CredentialStore;
+        let mut store = glide_platform_windows::credentials::WindowsCredentialStore;
+        let slug = SERVICES[index].3;
+        match store.delete(slug) {
+            Ok(()) => {
+                self.accounts[index].saved_in_vault = false;
+                self.accounts[index].key.clear();
+                self.status = format!("Removed saved {} key.", SERVICES[index].0);
+            }
+            Err(e) => self.status = e.to_string(),
+        }
+    }
+
     fn stop(&mut self) {
         self.cancel.cancel();
         self.since = None;
@@ -214,18 +420,16 @@ impl Glide {
         self.local_followup = false;
         self.proposal.clear();
         self.next_action = None;
-        self.continuous = false;
+        self.voice_session.stop();
         #[cfg(windows)]
         {
+            if let Some(worker) = &mut self.voice_worker {
+                worker.stop();
+            }
             self.run = None;
         }
         self.overlay = false;
         self.paid = false;
-        #[cfg(windows)]
-        if let Some((mut child, _, _)) = self.speech.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
         self.status = "Stopped locally. Submitted requests may still finish remotely.".into();
     }
 
@@ -237,6 +441,24 @@ impl Glide {
             .filter(|&i| i == self.service || self.accounts[i].selected)
             .collect()
     }
+
+    fn service_ready(&self, i: usize) -> bool {
+        if i == 5 {
+            return codex::opencode_path().is_some()
+                && codex::allowed(self.accounts[5].model.trim());
+        }
+        if i == 4 {
+            return codex::executable().is_some();
+        }
+        let a = &self.accounts[i];
+        !a.model.trim().is_empty()
+            && match i {
+                0 => true,
+                3 => endpoint(&a.endpoint).is_ok(),
+                _ => !a.key.is_empty(),
+            }
+    }
+
     fn send(&mut self) {
         self.cancel = glide_core::input::Stop::default();
         self.since = Some(std::time::Instant::now());
@@ -274,8 +496,9 @@ impl Glide {
                 });
             });
         }
-        self.status = "Waiting for a reply…".into();
+        self.status = "Thinking…".into();
     }
+
     fn poll(&mut self) {
         for (name, rx) in std::mem::take(&mut self.pending) {
             let reply = match rx.try_recv() {
@@ -301,65 +524,119 @@ impl Glide {
                     Err(error) => self.status = error,
                 }
             } else {
-                self.answer
-                    .push_str(&format!("{name}\n{}\n\n", reply.unwrap_or_else(|e| e)));
+                let text = reply.unwrap_or_else(|e| e);
+                self.answer.push_str(&format!("{name}\n{text}\n\n"));
+                #[cfg(windows)]
+                if self.voice_session.auto_speak && self.pending.is_empty() {
+                    self.speak_text(&text);
+                }
             }
         }
     }
+
     #[cfg(windows)]
-    fn voice(&mut self, dictate: bool) {
-        match speech::start(if dictate { None } else { Some(&self.answer) }) {
-            Ok(child) => {
-                self.speech = Some((child, dictate, std::time::Instant::now()));
-                self.status = if dictate {
-                    "Listening locally..."
+    fn ensure_voice_worker(&mut self) -> Option<&mut voice::VoiceWorker> {
+        let needs_spawn = match self.voice_worker.as_mut() {
+            Some(w) => !w.is_alive(),
+            None => true,
+        };
+        if needs_spawn {
+            match voice::VoiceWorker::spawn() {
+                Ok(w) => self.voice_worker = Some(w),
+                Err(_) => {
+                    self.status = "Windows speech unavailable".into();
+                    return None;
+                }
+            }
+        }
+        self.voice_worker.as_mut()
+    }
+
+    #[cfg(windows)]
+    fn start_listening(&mut self, continuous: bool) {
+        let mode = if continuous {
+            VoiceMode::Continuous
+        } else {
+            VoiceMode::SingleUtterance
+        };
+        if let Err(msg) = self.voice_session.barge_in(mode) {
+            self.status = msg.into();
+            return;
+        }
+        if let Some(worker) = self.ensure_voice_worker() {
+            if worker.listen() {
+                self.status = if continuous {
+                    "Live voice listening…"
                 } else {
-                    "Reading aloud..."
+                    "Listening…"
                 }
                 .into();
+            } else {
+                self.voice_session.stop();
+                self.status = "Could not send listen command to speech worker.".into();
             }
-            Err(_) => self.status = "Windows speech unavailable".into(),
+        } else {
+            self.voice_session.stop();
+        }
+    }
+
+    #[cfg(windows)]
+    fn speak_text(&mut self, text: &str) {
+        if text.trim().is_empty() {
+            return;
+        }
+        self.voice_session.begin_speaking();
+        let owned = text.to_owned();
+        if let Some(worker) = self.ensure_voice_worker() {
+            if worker.speak(&owned) {
+                self.status = "Speaking…".into();
+            } else {
+                self.voice_session.stop();
+                self.status = "Could not start speech playback.".into();
+            }
+        } else {
+            self.voice_session.stop();
         }
     }
 
     #[cfg(windows)]
     fn poll_voice(&mut self) {
-        if let Some((mut child, dictate, start)) = self.speech.take() {
-            match child.try_wait() {
-                Ok(None) if start.elapsed().as_secs() < if dictate { 25 } else { 300 } => {
-                    self.speech = Some((child, dictate, start));
-                    return;
+        let events = match self.voice_worker.as_mut() {
+            Some(w) => w.poll(),
+            None => return,
+        };
+        for ev in events {
+            match &ev {
+                glide_core::voice::VoiceEvent::SpeechStart => {
+                    self.status = "Hearing speech…".into();
                 }
-                Ok(Some(code)) if code.success() => {
-                    if dictate {
-                        let mut text = String::new();
-                        if let Some(out) = child.stdout.take() {
-                            let _ = out.take(8192).read_to_string(&mut text);
-                        }
-                        if !self.prompt.is_empty() {
-                            self.prompt.push(' ');
-                        }
-                        self.prompt.push_str(text.trim());
-                        self.next_action = None;
-                        self.task = Task::default();
-                        self.status = "Review your dictation before sending.".into();
-                        if self.continuous {
-                            self.voice(true);
-                        }
-                    } else {
-                        self.status = "Finished reading.".into();
+                glide_core::voice::VoiceEvent::PlaybackStarted => {
+                    self.status = "Speaking…".into();
+                }
+                glide_core::voice::VoiceEvent::PlaybackFinished => {
+                    self.status = "Finished speaking.".into();
+                }
+                glide_core::voice::VoiceEvent::Error(msg) => {
+                    self.status = msg.clone();
+                }
+                _ => {}
+            }
+            if let Some(final_text) = self.voice_session.apply(ev) {
+                if !self.prompt.is_empty() {
+                    self.prompt.push(' ');
+                }
+                self.prompt.push_str(&final_text);
+                self.next_action = None;
+                self.task = Task::default();
+                self.status = "Review your dictation before sending.".into();
+                if self.voice_session.mode() == VoiceMode::Continuous
+                    && !self.voice_session.muted()
+                {
+                    if let Some(worker) = self.voice_worker.as_mut() {
+                        let _ = worker.listen();
                     }
-                    return;
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
                 }
             }
-            self.continuous = false;
-            self.status =
-                "Speech failed or timed out. Check Windows speech language and audio devices."
-                    .into();
         }
     }
 
@@ -369,6 +646,7 @@ impl Glide {
         self.next_action = None;
         self.answer.clear();
         self.overlay = false;
+        self.tab = Tab::Assistant;
         self.run = Some(Run {
             decision: None,
             local: false,
@@ -379,6 +657,7 @@ impl Glide {
         });
         self.status = "Switch to the target window · Starting in 3 seconds".into();
     }
+
     #[cfg(windows)]
     fn tick(&mut self) {
         let Some(mut run) = self.run.take() else {
@@ -434,7 +713,7 @@ impl Glide {
         }
         if run.active.is_none() && !run.steps.is_empty() {
             self.status = format!(
-                "Focus the target window    ·    {:.1} s",
+                "Focus the target window · {:.1} s",
                 run.next
                     .saturating_duration_since(std::time::Instant::now())
                     .as_secs_f32()
@@ -470,12 +749,14 @@ impl Glide {
         self.run = Some(run);
     }
 }
+
 #[cfg(windows)]
 impl Drop for Run {
     fn drop(&mut self) {
         self.stop.cancel();
     }
 }
+
 #[cfg(windows)]
 struct Run {
     decision: Option<Decision>,
@@ -485,244 +766,685 @@ struct Run {
     next: std::time::Instant,
     active: Option<mpsc::Receiver<Result<(String, Evidence), String>>>,
 }
+
 impl Drop for Glide {
     fn drop(&mut self) {
-        self.stop()
+        self.stop();
+        #[cfg(windows)]
+        {
+            self.voice_worker = None;
+        }
     }
 }
 
-use egui::{Color32 as Color, Frame, RichText as Text};
-const INK: Color = Color::from_rgb(18, 34, 44);
-const BLUE: Color = Color::from_rgb(0, 111, 100);
-const PAPER: Color = Color::from_rgb(241, 246, 244);
-fn primary(label: &str) -> egui::Button<'_> {
-    egui::Button::new(Text::new(label).color(Color::WHITE).strong())
-        .fill(BLUE)
-        .min_size(egui::vec2(112., 36.))
-}
 impl Glide {
-    fn connections(&mut self, ui: &mut egui::Ui) {
-        if self.config {
-            ui.heading("Connections");
-            ui.label("Select a primary service. Add others to compare replies. Keys stay in memory until reset or exit.");
-            ui.horizontal_wrapped(|ui| {
-                for (i, (name, _)) in SERVICES.iter().enumerate() {
-                    if ui.selectable_value(&mut self.service, i, *name).changed() {
-                        self.paid = false;
-                        self.proposal.clear();
-                        self.next_action = None;
+    fn render_top_bar(&mut self, ctx: &egui::Context, p: &Palette, busy: bool) {
+        egui::TopBottomPanel::top("topbar")
+            .frame(
+                Frame::new()
+                    .fill(p.bar)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(16, 11)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    // Geometric Glide emblem
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(28.0, 24.0), egui::Sense::hover());
+                    let pt = |x, y| r.min + egui::vec2(x, y);
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![pt(0.0, 11.0), pt(27.0, 1.0), pt(10.0, 15.0)],
+                        p.text,
+                        Stroke::NONE,
+                    ));
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        vec![pt(10.0, 17.0), pt(27.0, 1.0), pt(15.0, 24.0)],
+                        p.accent,
+                        Stroke::NONE,
+                    ));
+                    ui.label(Text::new("Glide").size(20.0).strong().color(p.text));
+                    chip(ui, "v0.3", p.accent, p.accent_dim);
+
+                    ui.add_space(12.0);
+                    for (label, target) in [
+                        ("Assistant", Tab::Assistant),
+                        ("Tools", Tab::Tools),
+                        ("Connections", Tab::Connections),
+                    ] {
+                        let active = self.tab == target;
+                        let btn = egui::Button::new(
+                            Text::new(label)
+                                .size(13.0)
+                                .color(if active { p.accent } else { p.muted })
+                                .strong(),
+                        )
+                        .fill(if active {
+                            p.accent_dim
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, p.accent)
+                        } else {
+                            Stroke::NONE
+                        })
+                        .corner_radius(CornerRadius::same(20))
+                        .min_size(egui::vec2(0.0, 28.0));
+                        if ui.add_enabled(!busy, btn).clicked() {
+                            self.tab = target;
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let stop_btn = egui::Button::new(
+                            Text::new("Stop · Esc").size(12.5).strong().color(p.danger),
+                        )
+                        .fill(p.danger_bg)
+                        .stroke(Stroke::new(1.0_f32, p.danger))
+                        .corner_radius(CornerRadius::same(20))
+                        .min_size(egui::vec2(86.0, 29.0));
+                        if ui.add(stop_btn).clicked() {
+                            self.stop();
+                        }
+                        let theme_label = if self.dark_mode { "Light" } else { "Dark" };
+                        if ui
+                            .add(
+                                egui::Button::new(Text::new(theme_label).size(12.0).color(p.muted))
+                                    .fill(p.surface_alt)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(20))
+                                    .min_size(egui::vec2(0.0, 29.0)),
+                            )
+                            .clicked()
+                        {
+                            self.dark_mode = !self.dark_mode;
+                            apply_theme(ctx, self.dark_mode);
+                        }
+                    });
+                });
+            });
+    }
+
+    fn render_status_bar(&self, ctx: &egui::Context, p: &Palette, busy: bool) {
+        let voice_label = if self.voice_session.muted() {
+            ("Mic muted", p.muted)
+        } else {
+            match self.voice_session.state() {
+                VoiceState::Idle => ("Mic off", p.muted),
+                VoiceState::Listening => ("Listening", p.accent),
+                VoiceState::Processing => ("Processing", p.warn),
+                VoiceState::Speaking => ("Speaking", p.accent),
+                VoiceState::Error(_) => ("Voice error", p.danger),
+            }
+        };
+        let dot_color = if busy {
+            p.accent
+        } else if self.status.starts_with("Stopped") || self.status.contains("failed") {
+            p.danger
+        } else if self.next_action.is_some() || !self.proposal.is_empty() {
+            p.warn
+        } else {
+            p.ok
+        };
+        egui::TopBottomPanel::bottom("statusbar")
+            .frame(
+                Frame::new()
+                    .fill(p.bar)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .inner_margin(egui::Margin::symmetric(16, 8)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if busy {
+                        ui.spinner();
+                        if let Some(start) = self.since {
+                            ui.label(
+                                Text::new(format!("{}s", start.elapsed().as_secs()))
+                                    .size(12.0)
+                                    .color(p.accent),
+                            );
+                        }
+                    } else {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, dot_color);
+                    }
+                    let msg = if self.status.is_empty() {
+                        "Ready · Screen stays local"
+                    } else {
+                        &self.status
+                    };
+                    ui.label(Text::new(msg).size(12.0).color(p.muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        chip(ui, voice_label.0, voice_label.1, p.surface_alt);
+                    });
+                });
+            });
+    }
+
+    fn render_connections(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.horizontal(|ui| {
+            ui.label(Text::new("Connections").size(22.0).strong().color(p.text));
+            chip(ui, "BYO Provider", p.accent, p.accent_dim);
+        });
+        ui.label(
+            Text::new("Pick your primary model. API keys stay in memory unless you explicitly save them to Windows Credential Manager.")
+                .size(12.5)
+                .color(p.muted),
+        );
+        ui.add_space(6.0);
+
+        // 2-column provider cards grid
+        let mut clicked = None;
+        for row in [0, 2, 4] {
+            ui.columns(2, |cols| {
+                for (offset, col) in cols.iter_mut().enumerate().take(2) {
+                    let i = row + offset;
+                    let (name, _, kind, _) = SERVICES[i];
+                    let active = self.service == i;
+                    let ready = self.service_ready(i);
+                    let included = i < 4 && self.accounts[i].selected;
+                    let saved = self.accounts[i].saved_in_vault;
+                    let resp = Frame::new()
+                        .fill(if active { p.accent_dim } else { p.surface })
+                        .stroke(Stroke::new(
+                            if active { 1.5_f32 } else { 1.0_f32 },
+                            if active { p.accent } else { p.border },
+                        ))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(12)
+                        .show(col, |ui| {
+                            ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 8.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    4.0,
+                                    if ready { p.ok } else { p.muted },
+                                );
+                                ui.label(Text::new(name).strong().color(p.text));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        chip(ui, kind, p.muted, p.surface_alt);
+                                    },
+                                );
+                            });
+                            let sub = if saved {
+                                "Key saved in vault"
+                            } else if ready {
+                                "Ready"
+                            } else if included {
+                                "Compare enabled · Needs setup"
+                            } else {
+                                "Needs setup"
+                            };
+                            ui.label(
+                                Text::new(sub)
+                                    .size(11.5)
+                                    .color(if ready { p.accent } else { p.muted }),
+                            );
+                        });
+                    if resp
+                        .response
+                        .interact(egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        clicked = Some(i);
                     }
                 }
             });
-            if self.service == 5 {
-                ui.label("OpenCode CLI   /   Uses your existing connection");
-                ui.text_edit_singleline(&mut self.accounts[5].model);
-                ui.small("Enter an opencode-go/model or opencode/*-free ID from opencode models. No automatic fallback. OpenCode may retain session history.");
-                if ui.button("Back to workspace").clicked() {
-                    self.config = false;
+        }
+        if let Some(i) = clicked {
+            self.service = i;
+            self.paid = false;
+            self.proposal.clear();
+            self.next_action = None;
+        }
+
+        ui.add_space(6.0);
+        let idx = self.service;
+        let (svc_name, _, _, _) = SERVICES[idx];
+        card(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    Text::new(format!("Configure {svc_name}"))
+                        .size(15.5)
+                        .strong()
+                        .color(p.text),
+                );
+                if (1..=3).contains(&idx) {
+                    let badge = if self.accounts[idx].saved_in_vault {
+                        ("Saved in Vault", p.ok, p.accent_dim)
+                    } else if !self.accounts[idx].key.is_empty() {
+                        ("Memory only", p.warn, p.warn_bg)
+                    } else {
+                        ("No key", p.muted, p.surface_alt)
+                    };
+                    chip(ui, badge.0, badge.1, badge.2);
+                }
+            });
+            ui.add_space(4.0);
+
+            if idx == 5 {
+                ui.label(
+                    Text::new("Uses your existing OpenCode CLI login. Enter an opencode-go/model or opencode/*-free model ID.")
+                        .size(12.5)
+                        .color(p.muted),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.accounts[5].model)
+                        .hint_text("opencode/muse-ember-1.1-free")
+                        .desired_width(f32::INFINITY),
+                );
+                if ui.add(primary_btn("Done", p)).clicked() {
+                    self.tab = Tab::Assistant;
                 }
                 return;
             }
-            if self.service == 4 {
-                ui.label("Uses the official Codex CLI and your ChatGPT allowance. Each request runs in a fresh read-only session. No API key fallback.");
-                if ui.button("Back to workspace").clicked() {
-                    self.config = false;
+            if idx == 4 {
+                ui.label(
+                    Text::new("Uses the official Codex CLI and your ChatGPT allowance in a fresh read-only session. No API key fallback.")
+                        .size(12.5)
+                        .color(p.muted),
+                );
+                if ui.add(primary_btn("Done", p)).clicked() {
+                    self.tab = Tab::Assistant;
                 }
                 return;
             }
-            let a = &mut self.accounts[self.service];
-            if self.service == 3
-                && ui
+
+            let a = &mut self.accounts[idx];
+            if idx == 3 {
+                ui.label(Text::new("Endpoint URL").size(12.0).color(p.muted));
+                if ui
                     .add(
                         egui::TextEdit::singleline(&mut a.endpoint)
-                            .hint_text("Full chat completions URL")
+                            .hint_text("https://.../v1/chat/completions")
                             .desired_width(f32::INFINITY),
                     )
                     .changed()
-            {
-                a.key.clear();
-                self.paid = false;
+                {
+                    a.key.clear();
+                    a.saved_in_vault = false;
+                    self.paid = false;
+                }
             }
+            ui.label(Text::new("Model ID").size(12.0).color(p.muted));
+            let model_hint = match idx {
+                0 => "llama3.2 (installed local model)",
+                1 => "gpt-4.1-mini",
+                2 => "llama-3.3-70b-versatile",
+                _ => "model-id",
+            };
             ui.add(
                 egui::TextEdit::singleline(&mut a.model)
-                    .hint_text("Model ID")
+                    .hint_text(model_hint)
                     .desired_width(f32::INFINITY),
             );
-            if self.service != 0 {
+            if idx != 0 {
+                ui.label(Text::new("API key").size(12.0).color(p.muted));
                 ui.add(
                     egui::TextEdit::singleline(&mut a.key)
                         .password(true)
-                        .hint_text("Session API key (optional for Custom)")
+                        .hint_text("Paste API key (optional for local Custom endpoints)")
                         .desired_width(f32::INFINITY),
+                );
+                #[cfg(windows)]
+                {
+                    let can_save = glide_core::credentials::validate_secret(&a.key).is_ok();
+                    let was_saved = a.saved_in_vault;
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(can_save, ghost_btn("Save key to Windows Vault", p))
+                            .clicked()
+                        {
+                            self.save_key_to_vault(idx);
+                        }
+                        if was_saved && ui.add(ghost_btn("Forget saved key", p)).clicked() {
+                            self.delete_key_from_vault(idx);
+                        }
+                    });
+                }
+                #[cfg(not(windows))]
+                {
+                    ui.label(
+                        Text::new("Persistent OS vault storage activates on Windows via Windows Credential Manager.")
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                }
+            } else {
+                ui.label(
+                    Text::new("Runs locally against Ollama on http://127.0.0.1:11434 — no API key needed.")
+                        .size(11.5)
+                        .color(p.muted),
                 );
             }
             if ui
-                .checkbox(&mut a.selected, "Include when using other services")
+                .checkbox(
+                    &mut self.accounts[idx].selected,
+                    "Include when comparing replies across services",
+                )
                 .changed()
             {
                 self.paid = false;
                 self.proposal.clear();
                 self.next_action = None;
             }
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add(primary("Done")).clicked() {
-                    self.config = false;
+                if ui.add(primary_btn("Done", p)).clicked() {
+                    self.tab = Tab::Assistant;
                 }
-                if ui.button("Reset all").clicked() {
+                if ui.add(ghost_btn("Reset session", p)).clicked() {
                     *self = Self::default();
+                    self.tab = Tab::Connections;
                 }
             });
-            ui.separator();
-        }
-    }
-    fn composer(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(Text::new("What’s the goal?").size(24.).strong().color(INK));
-            #[cfg(windows)]
-            if ui.checkbox(&mut self.planning, "Desktop agent").changed() {
-                self.proposal.clear();
-                self.next_action = None;
-            }
         });
+    }
+
+    fn render_onboarding(&mut self, ui: &mut egui::Ui, p: &Palette) {
         Frame::new()
-            .fill(Color::WHITE)
-            .corner_radius(14)
+            .fill(p.accent_dim)
+            .stroke(Stroke::new(1.0_f32, p.accent))
+            .corner_radius(CornerRadius::same(14))
             .inner_margin(16)
             .show(ui, |ui| {
-                if ui
-                    .add(
-                        egui::TextEdit::multiline(&mut self.prompt)
-                            .frame(false)
-                            .desired_rows(3)
-                            .desired_width(f32::INFINITY)
-                            .hint_text("Describe a task or dictate an instruction…"),
-                    )
-                    .changed()
-                {
+                ui.label(
+                    Text::new("Welcome to Glide")
+                        .size(18.0)
+                        .strong()
+                        .color(p.text),
+                );
+                ui.label(
+                    Text::new("Connect a local Ollama model or an API key once, then chat, dictate, or guide desktop apps with safe review.")
+                        .size(12.5)
+                        .color(p.muted),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(primary_btn("Set up provider", p)).clicked() {
+                        self.tab = Tab::Connections;
+                    }
+                    if ui.add(ghost_btn("Use local Ollama", p)).clicked() {
+                        self.service = 0;
+                        self.tab = Tab::Connections;
+                    }
+                    #[cfg(windows)]
+                    if ui.add(ghost_btn("Explore local tools", p)).clicked() {
+                        self.tab = Tab::Tools;
+                    }
+                });
+            });
+    }
+
+    fn render_composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let ids = self.recipients();
+        let any_ready = ids.iter().all(|&i| self.service_ready(i));
+        if !any_ready && self.answer.is_empty() && self.prompt.is_empty() {
+            self.render_onboarding(ui, p);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                Text::new("What’s the goal?")
+                    .size(22.0)
+                    .strong()
+                    .color(p.text),
+            );
+            #[cfg(windows)]
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.planning {
+                    "Desktop agent"
+                } else {
+                    "Chat mode"
+                };
+                let btn = egui::Button::new(
+                    Text::new(label)
+                        .size(12.0)
+                        .strong()
+                        .color(if self.planning { p.accent } else { p.muted }),
+                )
+                .fill(if self.planning {
+                    p.accent_dim
+                } else {
+                    p.surface_alt
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if self.planning { p.accent } else { p.border },
+                ))
+                .corner_radius(CornerRadius::same(20))
+                .min_size(egui::vec2(0.0, 27.0));
+                if ui.add(btn).clicked() {
+                    self.planning = !self.planning;
                     self.proposal.clear();
                     self.next_action = None;
                 }
-                ui.separator();
-                #[cfg(windows)]
-                if self.planning {
-                    if self.prompt.trim().is_empty(){ui.small("Try  scroll down  or  find on screen: invoice");}
-                    if let Some(d)=local::parse(&self.prompt){
-                      ui.strong("Local action   /   No model request");
-                      if matches!(&d.action,Tool::Ocr{contains} if !contains.is_empty()){
-                       ui.label("Reads the visible window and scrolls down up to three pages. Switch to the document within 3 seconds.");
-                      }
-                      ui.horizontal(|ui|{
-                        if ui.add(primary("Run locally")).clicked(){
-                         self.task.reset(&self.prompt);
-                         self.start(vec![d.action.name().into()]);
-                         if let Some(run)=&mut self.run{run.local=true;run.decision=Some(d);}
-                        }
-                        if ui.button("Clear").clicked(){self.prompt.clear();}
-                      });
-                      return;
-                    }
+            });
+        });
+
+        card(p).show(ui, |ui| {
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut self.prompt)
+                        .frame(false)
+                        .desired_rows(3)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Ask a question, dictate an instruction, or describe a task…"),
+                )
+                .changed()
+            {
+                self.proposal.clear();
+                self.next_action = None;
+            }
+
+            if !self.voice_session.partial().is_empty() {
+                Frame::new()
+                    .fill(p.accent_dim)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.label(
+                            Text::new(format!("Listening: {}", self.voice_session.partial()))
+                                .size(12.0)
+                                .color(p.accent),
+                        );
+                    });
+            }
+
+            ui.separator();
+
+            #[cfg(windows)]
+            if self.planning {
+                if self.prompt.trim().is_empty() {
+                    ui.label(
+                        Text::new("Tip: try \"scroll down\" or \"find on screen: invoice\"")
+                            .size(12.0)
+                            .color(p.muted),
+                    );
                 }
-                let ids = self.recipients();
-                let names = ids
-                    .iter()
-                    .map(|&i| SERVICES[i].0)
-                    .collect::<Vec<_>>()
-                    .join(" + ");
-                if ui.link(format!("{names}    /    Change")).clicked() {
-                    self.config = true;
-                }
-                let hosted = ids.iter().any(|&i| (1..=3).contains(&i));
-                if ids.contains(&3) {
-                    ui.label(format!(
-                        "Custom destination · {}",
-                        self.accounts[3].endpoint
-                    ));
-                }
-                if ids == [5] {
-                    ui.small(format!("{} · Uses your OpenCode account", self.accounts[5].model));
-                }
-                if ids == [4] {
-                    ui.small("Uses ChatGPT quota only when you request a response.");
-                }
-                if hosted {
-                    ui.checkbox(&mut self.paid, "Allow possible charges for this send");
-                }
-                let ready = ids.iter().all(|&i| {
-                    if i == 5 {
-                        return codex::opencode_path().is_some() && codex::allowed(self.accounts[5].model.trim());
-                    }
-                    if i == 4 {
-                        return codex::executable().is_some();
-                    }
-                    let a = &self.accounts[i];
-                    !a.model.trim().is_empty()
-                        && match i {
-                            0 => true,
-                            3 => endpoint(&a.endpoint).is_ok(),
-                            _ => !a.key.is_empty(),
-                        }
-                });
-                if self.planning {
-                    ui.label("Shares your goal and step outcomes. Screen text stays local.");
-                    if ids == [0] {
-                        ui.checkbox(
-                            &mut self.local_followup,
-                            "Ask Ollama for the next proposal after each reviewed action",
+                if let Some(d) = local::parse(&self.prompt) {
+                    ui.horizontal(|ui| {
+                        chip(ui, "Local · 0 tokens", p.ok, p.accent_dim);
+                        ui.label(Text::new(d.action.name()).strong().color(p.text));
+                    });
+                    if matches!(&d.action, Tool::Ocr { contains } if !contains.is_empty()) {
+                        ui.label(
+                            Text::new("Reads the visible window and scrolls up to three pages. Switch to the document within 3 seconds.")
+                                .size(12.0)
+                                .color(p.muted),
                         );
                     }
-                    if !self.task.history().is_empty() {
-                        for (d, outcome) in self.task.history() {
-                            ui.label(format!(
-                                "{} · {} · {}",
-                                d.action.name(),
-                                d.purpose,
-                                outcome.label()
-                            ));
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_btn("Run locally", p)).clicked() {
+                            self.task.reset(&self.prompt);
+                            self.start(vec![d.action.name().into()]);
+                            if let Some(run) = &mut self.run {
+                                run.local = true;
+                                run.decision = Some(d);
+                            }
                         }
-                        if ui.button("Forget task history").clicked() {
-                            self.task = Task::default();
-                            self.next_action = None;
+                        if ui.add(ghost_btn("Clear", p)).clicked() {
+                            self.prompt.clear();
                         }
+                    });
+                    return;
+                }
+            }
+
+            let names = ids
+                .iter()
+                .map(|&i| SERVICES[i].0)
+                .collect::<Vec<_>>()
+                .join(" + ");
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(Text::new(format!("{names}  ▾")).size(12.5).color(p.accent))
+                            .fill(p.surface_alt)
+                            .stroke(Stroke::new(1.0_f32, p.border))
+                            .corner_radius(CornerRadius::same(20))
+                            .min_size(egui::vec2(0.0, 26.0)),
+                    )
+                    .clicked()
+                {
+                    self.tab = Tab::Connections;
+                }
+                if ids.contains(&3) && !self.accounts[3].endpoint.is_empty() {
+                    ui.label(
+                        Text::new(format!("→ {}", self.accounts[3].endpoint))
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                }
+                if ids == [5] {
+                    ui.label(
+                        Text::new(format!("{} · OpenCode", self.accounts[5].model))
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                }
+                if ids == [4] {
+                    ui.label(
+                        Text::new("Uses ChatGPT quota on send")
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                }
+            });
+
+            let hosted = ids.iter().any(|&i| (1..=3).contains(&i));
+            if hosted {
+                Frame::new()
+                    .fill(p.warn_bg)
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.checkbox(
+                            &mut self.paid,
+                            Text::new("Allow possible charges for this send")
+                                .size(12.0)
+                                .color(p.warn),
+                        );
+                    });
+            }
+
+            if self.planning {
+                ui.label(
+                    Text::new("Shares your goal and step outcomes. Screen text stays local.")
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                if ids == [0] {
+                    ui.checkbox(
+                        &mut self.local_followup,
+                        "Ask Ollama for the next proposal after each reviewed action",
+                    );
+                }
+                if !self.task.history().is_empty() {
+                    ui.add_space(4.0);
+                    for (d, outcome) in self.task.history() {
+                        ui.horizontal(|ui| {
+                            let badge_fg = match outcome {
+                                Evidence::Verified | Evidence::Matched | Evidence::Observed => p.ok,
+                                Evidence::Missing => p.warn,
+                                Evidence::Failed => p.danger,
+                            };
+                            chip(ui, outcome.label(), badge_fg, p.surface_alt);
+                            ui.label(
+                                Text::new(format!("{} · {}", d.action.name(), d.purpose))
+                                    .size(12.0)
+                                    .color(p.text),
+                            );
+                        });
+                    }
+                    if ui.add(ghost_btn("Forget task history", p)).clicked() {
+                        self.task = Task::default();
+                        self.next_action = None;
                     }
                 }
-                if !ready {
-                    ui.label("Open Connections to configure each selected service.");
+            }
+
+            if !any_ready {
+                ui.label(
+                    Text::new("Configure the selected service in Connections to enable sending.")
+                        .size(12.0)
+                        .color(p.warn),
+                );
+            }
+            if self.planning && ids.len() > 1 {
+                ui.label(
+                    Text::new("Select one service for desktop planning.")
+                        .size(12.0)
+                        .color(p.warn),
+                );
+            }
+
+            ui.add_space(2.0);
+            ui.horizontal_wrapped(|ui| {
+                #[cfg(windows)]
+                {
+                    if ui.add(ghost_btn("Dictate", p)).clicked() {
+                        self.proposal.clear();
+                        self.next_action = None;
+                        self.start_listening(false);
+                    }
+                    if ui.add(ghost_btn("Live voice", p)).clicked() {
+                        self.proposal.clear();
+                        self.next_action = None;
+                        self.start_listening(true);
+                    }
+                    let mut muted = self.voice_session.muted();
+                    if ui.checkbox(&mut muted, "Mute").changed() {
+                        self.voice_session.set_muted(muted);
+                        if muted {
+                            if let Some(worker) = &mut self.voice_worker {
+                                worker.stop();
+                            }
+                        }
+                    }
+                    ui.checkbox(&mut self.voice_session.auto_speak, "Talk back");
                 }
-                if self.planning && ids.len() > 1 {
-                    ui.label("Choose one service for planning.");
-                }
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled(
-                            ready
-                                && (!hosted || self.paid)
-                                && (!self.planning || ids.len() == 1)
-                                && !self.prompt.trim().is_empty(),
-                            primary(if self.planning {
-                                "Request next action"
-                            } else {
-                                "Send"
-                            }),
-                        )
-                        .clicked()
-                    {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let can_send = any_ready
+                        && (!hosted || self.paid)
+                        && (!self.planning || ids.len() == 1)
+                        && !self.prompt.trim().is_empty();
+                    let label = if self.planning {
+                        "Request next action"
+                    } else {
+                        "Send"
+                    };
+                    if ui.add_enabled(can_send, primary_btn(label, p)).clicked() {
                         self.send();
                     }
-                    #[cfg(windows)]
-                    {
-                        if ui.button("Dictate").clicked() {
-                            self.proposal.clear();
-                            self.next_action = None;
-                            self.voice(true);
-                        }
-                        if ui.button("Live dictation").clicked() {
-                            self.proposal.clear();
-                            self.next_action = None;
-                            self.continuous = true;
-                            self.voice(true);
-                        }
-                    }
-                    if ui.button("Clear").clicked() {
+                    if ui.add(ghost_btn("Clear", p)).clicked() {
                         self.stop();
                         self.answer.clear();
                         self.prompt.clear();
@@ -730,100 +1452,251 @@ impl Glide {
                     }
                 });
             });
+        });
     }
+
     #[cfg(windows)]
-    fn local_controls(&mut self, ui: &mut egui::Ui) {
+    fn render_review(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if let Some(d) = self.next_action.clone() {
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.5_f32, p.warn))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(16)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            Text::new("Review next action")
+                                .size(17.0)
+                                .strong()
+                                .color(p.text),
+                        );
+                        chip(ui, &format!("{:?}", d.action.risk()), p.warn, p.warn_bg);
+                    });
+                    ui.label(Text::new(&d.purpose).color(p.text));
+                    ui.label(
+                        Text::new(format!("Action: {}", d.action.name()))
+                            .size(12.5)
+                            .color(p.muted),
+                    );
+                    if let Some(check) = d.action.check() {
+                        if !check.is_empty() {
+                            ui.label(
+                                Text::new(format!("Check for {check:?}"))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        }
+                    }
+                    match &d.action {
+                        Tool::Ocr { .. } => {
+                            ui.label(
+                                Text::new("Local capture includes overlapping windows.")
+                                    .size(12.0)
+                                    .color(p.muted),
+                            );
+                        }
+                        Tool::Paint { paths } => {
+                            ui.label(
+                                Text::new(format!(
+                                    "{} strokes on a blank Paint canvas. Move the mouse or press a key to stop.",
+                                    paths.len()
+                                ))
+                                .size(12.0)
+                                .color(p.muted),
+                            );
+                            ui.collapsing("Inspect paths", |ui| {
+                                for path in paths {
+                                    ui.label(format!("{} {:?}", path.color, path.points));
+                                }
+                            });
+                        }
+                        _ => {}
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_btn("Run this action", p)).clicked() {
+                            self.start(vec![d.action.name().to_owned()]);
+                            if let Some(run) = &mut self.run {
+                                run.decision = Some(d);
+                            }
+                        }
+                        if ui.add(ghost_btn("Discard", p)).clicked() {
+                            self.next_action = None;
+                        }
+                    });
+                });
+            return;
+        }
+        if !self.proposal.is_empty() {
+            Frame::new()
+                .fill(p.surface)
+                .stroke(Stroke::new(1.5_f32, p.warn))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(16)
+                .show(ui, |ui| {
+                    ui.label(
+                        Text::new("Review local plan")
+                            .size(17.0)
+                            .strong()
+                            .color(p.text),
+                    );
+                    ui.label(Text::new(self.proposal.join("  →  ")).color(p.text));
+                    if self.proposal.iter().any(|s| s == "ocr") {
+                        ui.label(
+                            Text::new("Reads the visible foreground window locally, including overlapping windows.")
+                                .size(12.0)
+                                .color(p.muted),
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_btn("Run these steps", p)).clicked() {
+                            self.start(self.proposal.clone());
+                        }
+                        if ui.add(ghost_btn("Discard plan", p)).clicked() {
+                            self.proposal.clear();
+                            self.next_action = None;
+                            self.status.clear();
+                        }
+                    });
+                });
+        }
+    }
+
+    fn render_tools(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        ui.horizontal(|ui| {
+            ui.label(
+                Text::new("Local Desktop Tools")
+                    .size(22.0)
+                    .strong()
+                    .color(p.text),
+            );
+            chip(ui, "0 tokens · Local only", p.ok, p.accent_dim);
+        });
+        ui.label(
+            Text::new("Direct Windows actions with no model request. Switch to the target window during the 3-second countdown.")
+                .size(12.5)
+                .color(p.muted),
+        );
+        ui.add_space(6.0);
+        #[cfg(windows)]
         {
-            if let Some(d) = self.next_action.clone() {
-                ui.heading("Review next action");
-                ui.label(&d.purpose);
-                ui.strong(format!("{} · {:?}", d.action.name(), d.action.risk()));
-                if let Some(check) = d.action.check() {
-                    if !check.is_empty() {
-                        ui.label(format!("Check for {check:?}"));
-                    }
-                }
-                match &d.action {
-                    Tool::Ocr { .. } => {
-                        ui.label("Local capture includes overlapping windows.");
-                    }
-                    Tool::Paint { paths } => {
-                        ui.label(format!("{} strokes on a fresh blank Paint canvas. Move the mouse or press a key to stop.",paths.len()));
-                        ui.collapsing("Inspect paths", |ui| {
-                            for p in paths {
-                                ui.label(format!("{} {:?}", p.color, p.points));
+            let items = [
+                (
+                    "Read active window",
+                    "Run local OCR on the visible foreground window.",
+                    "ocr",
+                ),
+                (
+                    "Inspect focus",
+                    "Show metadata for the currently focused UI element.",
+                    "focus",
+                ),
+                (
+                    "List windows",
+                    "Display visible desktop window titles locally.",
+                    "windows",
+                ),
+                (
+                    "Open Notepad",
+                    "Launch Windows Notepad via the allowlisted driver.",
+                    "notepad",
+                ),
+                (
+                    "Open Calculator",
+                    "Launch Windows Calculator via the allowlisted driver.",
+                    "calculator",
+                ),
+            ];
+            for chunk in items.chunks(2) {
+                ui.columns(2, |cols| {
+                    for (idx, (title, desc, step)) in chunk.iter().enumerate() {
+                        card(p).show(&mut cols[idx], |ui| {
+                            ui.label(Text::new(*title).size(14.5).strong().color(p.text));
+                            ui.label(Text::new(*desc).size(12.0).color(p.muted));
+                            ui.add_space(4.0);
+                            if ui.add(ghost_btn("Run", p)).clicked() {
+                                self.start(vec![(*step).into()]);
                             }
                         });
                     }
-                    _ => {}
-                }
-                if ui.button("Discard action").clicked() {
-                    self.next_action = None;
-                    return;
-                }
-                if ui.add(primary("Run this action")).clicked() {
-                    self.start(vec![d.action.name().to_owned()]);
-                    if let Some(run) = &mut self.run {
-                        run.decision = Some(d);
-                    }
-                }
-                return;
+                });
             }
-            if !self.proposal.is_empty() {
-                ui.heading("Review local actions");
-                ui.label(self.proposal.join("  →  "));
-                if self.proposal.iter().any(|s| s == "ocr") {
-                    ui.label("Reads the visible foreground window region locally, including any overlapping windows.");
-                }
-                if ui.button("Discard plan").clicked() {
-                    self.proposal.clear();
-                    self.next_action = None;
-                    self.status.clear();
-                    return;
-                }
-                if ui.add(primary("Run these steps")).clicked() {
-                    self.start(self.proposal.clone());
-                }
-            }
-            ui.add_space(5.);
-            ui.separator();
-            ui.label(
-                Text::new("LOCAL TOOLS    /    NO MODEL USAGE")
-                    .size(12.)
-                    .strong()
-                    .color(BLUE),
-            );
-            ui.horizontal_wrapped(|ui| {
-                for (title, step) in [
-                    ("Read active window", "ocr"),
-                    ("Inspect focus", "focus"),
-                    ("List windows", "windows"),
-                    ("Open Notepad", "notepad"),
-                    ("Open Calculator", "calculator"),
-                ] {
-                    if ui.button(title).clicked() {
-                        self.start(vec![step.into()]);
-                    }
-                }
+        }
+        #[cfg(not(windows))]
+        {
+            card(p).show(ui, |ui| {
+                ui.label(Text::new("Windows-only native tools").strong().color(p.text));
+                ui.label(
+                    Text::new("Native window control, OCR, UI Automation, and speech run on Windows. Use the Assistant and Connections tabs on this platform.")
+                        .size(12.5)
+                        .color(p.muted),
+                );
             });
-            ui.small(
-                "Local actions start after 3 seconds. Screen text may contain private information.",
-            );
         }
     }
+
+    fn render_answer(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, p: &Palette, busy: bool) {
+        if self.answer.is_empty() {
+            return;
+        }
+        card(p).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(Text::new("Response").size(14.0).strong().color(p.accent));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let copied = self
+                        .copied_flash
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                    if ui
+                        .add(ghost_btn(if copied { "Copied" } else { "Copy" }, p))
+                        .clicked()
+                    {
+                        ctx.copy_text(self.answer.clone());
+                        self.copied_flash = Some(std::time::Instant::now());
+                    }
+                    let pin_label = if self.overlay {
+                        "Unpin guide"
+                    } else {
+                        "Pin overlay"
+                    };
+                    if ui.add(ghost_btn(pin_label, p)).clicked() {
+                        self.overlay = !self.overlay;
+                    }
+                    #[cfg(windows)]
+                    if ui
+                        .add_enabled(!busy, ghost_btn("Read aloud", p))
+                        .clicked()
+                    {
+                        let text = self.answer.clone();
+                        self.speak_text(&text);
+                    }
+                    let _ = busy;
+                });
+            });
+            ui.separator();
+            ui.add(egui::Label::new(Text::new(&self.answer).size(13.5).color(p.text)).selectable(true));
+        });
+    }
 }
+
 impl eframe::App for Glide {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.; 4]
+        [0.0; 4]
     }
+
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        let p = if self.dark_mode {
+            Palette::dark()
+        } else {
+            Palette::light()
+        };
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.stop();
         }
         self.poll();
         #[cfg(windows)]
         {
-            if (self.speech.is_some() || !self.pending.is_empty())
+            if (!self.pending.is_empty() || self.voice_session.is_active())
                 && glide_platform_windows::perception::escape_pressed()
             {
                 self.stop();
@@ -833,126 +1706,78 @@ impl eframe::App for Glide {
         }
         let busy = !self.pending.is_empty();
         #[cfg(windows)]
-        let busy = busy || self.run.is_some() || self.speech.is_some();
-        if busy {
+        let busy = busy || self.run.is_some() || self.voice_session.is_active();
+        if busy || self.copied_flash.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
             ctx.request_repaint_after(Duration::from_millis(24));
         }
-        egui::TopBottomPanel::top("bar")
-            .frame(Frame::new().fill(INK).inner_margin(16))
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(36., 32.), egui::Sense::hover());
-                    let p = |x, y| r.min + egui::vec2(x, y);
-                    for (pts, color) in [
-                        (vec![p(0., 14.), p(34., 2.), p(12., 19.)], Color::WHITE),
-                        (
-                            vec![p(12., 22.), p(34., 2.), p(18., 31.)],
-                            Color::from_rgb(75, 222, 179),
-                        ),
-                    ] {
-                        ui.painter().add(egui::Shape::convex_polygon(
-                            pts,
-                            color,
-                            egui::Stroke::NONE,
-                        ));
-                    }
-                    ui.label(Text::new("Glide").size(25.).strong().color(Color::WHITE));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(Text::new("Stop   Esc").strong().color(INK))
-                                    .fill(Color::from_rgb(255, 190, 174)),
-                            )
-                            .clicked()
-                        {
-                            self.stop();
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Connections"))
-                            .clicked()
-                        {
-                            self.config = !self.config;
-                        }
-                    });
-                });
-            });
-        egui::TopBottomPanel::bottom("status")
-            .frame(Frame::new().fill(Color::WHITE).inner_margin(12))
-            .show(ctx, |ui| {
-                if busy {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        if let Some(start) = self.since {
-                            ui.label(format!("{} s", start.elapsed().as_secs()));
-                        }
-                        ui.label(&self.status);
-                    });
-                    return;
-                }
-                ui.label(if self.status.is_empty() {
-                    "Ready · Screen and microphone off"
-                } else {
-                    &self.status
-                });
-            });
+
+        self.render_top_bar(ctx, &p, busy);
+        self.render_status_bar(ctx, &p, busy);
+
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(PAPER).inner_margin(22))
+            .frame(Frame::new().fill(p.bg).inner_margin(20))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(10., 12.);
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 12.0);
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_enabled_ui(!busy, |ui| {
-                        self.connections(ui);
-                        if self.config {
-                            return;
-                        }
-                        if self.next_action.is_none() && self.proposal.is_empty() {
-                            self.composer(ui);
-                        }
-                        #[cfg(windows)]
-                        self.local_controls(ui);
-                    });
-                    if !self.answer.is_empty() {
-                        ui.separator();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.checkbox(&mut self.overlay, "Pin above other windows");
-                            #[cfg(windows)]
-                            if ui
-                                .add_enabled(!busy, egui::Button::new("Read aloud"))
-                                .clicked()
-                            {
-                                self.voice(false);
+                    ui.add_enabled_ui(!busy, |ui| match self.tab {
+                        Tab::Connections => self.render_connections(ui, &p),
+                        Tab::Tools => self.render_tools(ui, &p),
+                        Tab::Assistant => {
+                            if self.next_action.is_none() && self.proposal.is_empty() {
+                                self.render_composer(ui, &p);
                             }
-                        });
-                        ui.add(egui::Label::new(&self.answer).selectable(true));
+                            #[cfg(windows)]
+                            self.render_review(ui, &p);
+                        }
+                    });
+                    if self.tab == Tab::Assistant {
+                        self.render_answer(ctx, ui, &p, busy);
                     }
                 });
             });
+
         if self.overlay {
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("guide"),
                 egui::ViewportBuilder::default()
-                    .with_title("Glide guide")
+                    .with_title("Glide Guide")
                     .with_always_on_top()
                     .with_transparent(true)
-                    .with_inner_size([360.0, 240.0]),
+                    .with_inner_size([380.0, 250.0]),
                 |guide, _| {
                     egui::CentralPanel::default()
                         .frame(
                             Frame::new()
-                                .fill(Color::from_rgba_unmultiplied(238, 245, 255, 224))
-                                .inner_margin(16),
+                                .fill(p.overlay_bg)
+                                .stroke(Stroke::new(1.5_f32, p.accent))
+                                .corner_radius(CornerRadius::same(14))
+                                .inner_margin(14),
                         )
                         .show(guide, |ui| {
-                            if ui.button("Dismiss").clicked()
-                                || guide.input(|i| {
-                                    i.viewport().close_requested()
-                                        || i.key_pressed(egui::Key::Escape)
-                                })
-                            {
-                                self.overlay = false;
-                            }
+                            ui.horizontal(|ui| {
+                                chip(ui, "Glide Guide", p.accent, p.accent_dim);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.add(ghost_btn("Dismiss", &p)).clicked()
+                                            || guide.input(|i| {
+                                                i.viewport().close_requested()
+                                                    || i.key_pressed(egui::Key::Escape)
+                                            })
+                                        {
+                                            self.overlay = false;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(6.0);
                             egui::ScrollArea::vertical().show(ui, |ui| {
-                                ui.add(egui::Label::new(&self.answer).selectable(true));
+                                ui.add(
+                                    egui::Label::new(
+                                        Text::new(&self.answer).size(13.0).color(p.text),
+                                    )
+                                    .selectable(true),
+                                );
                             });
                         });
                 },
@@ -964,19 +1789,15 @@ impl eframe::App for Glide {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([640.0, 630.0])
-            .with_min_inner_size([490.0, 550.0]),
+            .with_inner_size([760.0, 680.0])
+            .with_min_inner_size([540.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native(
         "Project Glide",
         options,
         Box::new(|cc| {
-            cc.egui_ctx.set_visuals(egui::Visuals::light());
-            cc.egui_ctx.style_mut(|s| {
-                s.spacing.button_padding = egui::vec2(12., 8.);
-                s.visuals.override_text_color = Some(INK);
-            });
+            apply_theme(&cc.egui_ctx, true);
             Ok(Box::new({
                 let mut app = Glide::default();
                 app.service = if codex::opencode_path().is_some() {
@@ -986,6 +1807,8 @@ fn main() -> eframe::Result<()> {
                 };
                 app.accounts[5].model = codex::FREE.into();
                 app.planning = cfg!(windows);
+                #[cfg(windows)]
+                app.load_saved_keys();
                 #[cfg(windows)]
                 if let [flag, steps] = std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
                     if flag == "--review" {

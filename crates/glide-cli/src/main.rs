@@ -16,7 +16,7 @@ fn main() {
         ["windows"] => (Mode::Observe, Action::ListWindows),
         ["open", "notepad"] => (Mode::Agent, Action::OpenApp(App::Notepad)),
         ["open", "calculator"] => (Mode::Agent, Action::OpenApp(App::Calculator)),
-        _ => { println!("Project Glide 0.2 — native Windows foundation\nCommands: watch | inspect | windows | open notepad | open calculator"); return; }
+        _ => { println!("Project Glide 0.3 — native Windows desktop assistant\nCommands: watch | inspect | windows | open notepad | open calculator"); return; }
     };
     let engine = Engine::default(); let session = engine.begin(mode); let mut driver = WindowsDriver;
     let result = engine.dispatch(session, &action, &mut driver); engine.stop();
