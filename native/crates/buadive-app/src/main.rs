@@ -36,8 +36,8 @@ use std::time::Duration;
 
 #[derive(Parser)]
 #[command(
-    name = "buadive",
-    version,
+    name = "glide-native",
+    version = "0.6.0-preview",
     about = "Project Glide: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
@@ -160,7 +160,7 @@ enum Commands {
         #[arg(long)]
         state_file: String,
     },
-    /// Run built-in MCP server (stdio by default, or `--http 127.0.0.1:8787` Streamable HTTP)
+    /// Serve MCP on standard input and output. HTTP is disabled.
     Mcp {
         /// Optional Streamable HTTP bind address (e.g. `127.0.0.1:8787`); omits for stdio
         #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:8787")]
@@ -181,7 +181,7 @@ enum Commands {
         #[arg(long)]
         out: String,
     },
-    /// Sign a built Windows installer offline with your Ed25519 key to produce `BUA-Dive-Setup.exe.sig`
+    /// Sign a built Windows installer offline with your Ed25519 key to produce `Glide-Native-Setup.exe.sig`
     SignRelease {
         /// Path to the offline PKCS#8 Ed25519 private key file
         #[arg(long)]
@@ -189,7 +189,7 @@ enum Commands {
         /// Exact GitHub release tag (e.g. `v3.0.0`)
         #[arg(long)]
         tag: String,
-        /// Path to the built installer (`target/release/BUA-Dive-Setup.exe`)
+        /// Path to the built installer (`target/release/Glide-Native-Setup.exe`)
         #[arg(long)]
         file: String,
         /// Optional output path for the `.sig` file (defaults to `<file>.sig`)

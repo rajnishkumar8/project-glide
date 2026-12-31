@@ -598,17 +598,17 @@ fn find_handy_q8_nemotron() -> Option<String> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ByokConfig {
-    #[serde(default)]
+    #[serde(skip)]
     pub openai_api_key: String,
     #[serde(default)]
     pub openai_base_url: String,
-    #[serde(default)]
+    #[serde(skip)]
     pub anthropic_api_key: String,
     #[serde(default)]
     pub anthropic_base_url: String,
-    #[serde(default)]
+    #[serde(skip)]
     pub gemini_api_key: String,
-    #[serde(default)]
+    #[serde(skip)]
     pub freebuff_api_key: String,
     #[serde(default)]
     pub gemini_base_url: String,
@@ -698,7 +698,7 @@ pub struct AppConfig {
     #[serde(default = "default_readiness_ttl_secs")]
     pub readiness_ttl_secs: u64,
     /// Monitor network reachability & latency to distinguish weak internet from slow providers
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub network_health_monitoring: bool,
     /// Dynamic Notch presentation style (`compact` animated pill or `detailed` 4-row HUD)
     #[serde(default)]
@@ -771,7 +771,7 @@ impl Default for AppConfig {
             pointer_independent_mode: false,
             controller_observation_mode: false,
             readiness_ttl_secs: default_readiness_ttl_secs(),
-            network_health_monitoring: true,
+            network_health_monitoring: false,
             notch_mode: NotchMode::Compact,
             floating_notch: false,
             hide_notch: false,
@@ -1220,7 +1220,7 @@ mod tests {
         assert_eq!(cfg.voice.feedback_mode, VoiceFeedbackMode::Silent);
         assert!(cfg.streaming_execution);
         assert!(!cfg.pointer_independent_mode);
-        assert!(cfg.network_health_monitoring);
+        assert!(!cfg.network_health_monitoring);
         assert_eq!(cfg.notch_mode, NotchMode::Compact);
         assert_eq!(cfg.notch_mode.toggled(), NotchMode::Detailed);
         assert_eq!(cfg.readiness_ttl_secs, 120);
@@ -1369,4 +1369,23 @@ pub fn is_excluded_app(excluded: &[String], process_name: &str, window_title: &s
         }
     }
     false
+}
+
+#[cfg(test)]
+mod preview_privacy {
+    use super::*;
+    #[test]
+    fn credentials_are_session_only() {
+        let key = "glide-test-secret".to_string();
+        let cfg = ByokConfig {
+            openai_api_key: key.clone(),
+            anthropic_api_key: key.clone(),
+            freebuff_api_key: key.clone(),
+            gemini_api_key: key.clone(),
+            ..Default::default()
+        };
+        assert!(!serde_json::to_string(&cfg).unwrap().contains(&key));
+        let legacy: ByokConfig = serde_json::from_str(r#"{"gemini_api_key":"legacy"}"#).unwrap();
+        assert!(legacy.gemini_api_key.is_empty());
+    }
 }

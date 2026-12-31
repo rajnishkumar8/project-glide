@@ -24,6 +24,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
+      - run: cargo test --locked -p buadive-core --lib preview_privacy
       - run: ./scripts/package.ps1
       - run: ./scripts/smoke.ps1
       - uses: actions/upload-artifact@v4

@@ -265,6 +265,12 @@ impl OneJevClient {
         }
     }
 
+    #[cfg(not(feature = "onejev"))]
+    async fn ensure_running(&self) -> Result<(u16, bool, String)> {
+        anyhow::bail!("OneJev disabled")
+    }
+
+    #[cfg(feature = "onejev")]
     async fn ensure_running(&self) -> Result<(u16, bool, String)> {
         let status = discover_onejev();
         let model_path = status
@@ -321,7 +327,6 @@ impl OneJevClient {
             false
         };
 
-        anyhow::ensure!(cfg!(feature = "onejev"), "OneJev disabled");
         let mut cmd = Command::new(&exe);
         cmd.args(&args)
             .stdin(Stdio::null())

@@ -60,7 +60,7 @@ impl McpClient {
     }
 }
 
-/// Inserts or updates `mcpServers.buadive` inside a client JSON config file cleanly
+/// Inserts or updates `mcpServers.glide-native` inside a client JSON config file cleanly
 /// (strips any UTF-8 BOM, preserves all existing keys, writes atomically via temp file + rename).
 pub fn upsert_mcp_config(path: &Path, exe_path: &Path, dry_run: bool) -> Result<String> {
     let mut root: Value = if path.is_file() {
@@ -88,7 +88,7 @@ pub fn upsert_mcp_config(path: &Path, exe_path: &Path, dry_run: bool) -> Result<
         .ok_or_else(|| anyhow!("'mcpServers' in {} is not a JSON object", path.display()))?;
 
     servers_obj.insert(
-        "buadive".to_string(),
+        "glide-native".to_string(),
         json!({
             "command": exe_path.to_string_lossy(),
             "args": ["mcp"]
@@ -156,9 +156,9 @@ mod tests {
         let exe = PathBuf::from(r"C:\Program Files\Project Glide\glide-native.exe");
         // Dry-run leaves disk untouched
         let dry = upsert_mcp_config(&cfg, &exe, true).unwrap();
-        assert!(dry.contains("\"buadive\""));
+        assert!(dry.contains("\"glide-native\""));
         let disk_before = std::fs::read_to_string(&cfg).unwrap();
-        assert!(!disk_before.contains("\"buadive\""));
+        assert!(!disk_before.contains("\"glide-native\""));
 
         // Real write updates atomically and preserves `theme` and `other`
         upsert_mcp_config(&cfg, &exe, false).unwrap();
@@ -166,7 +166,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
         assert_eq!(written["theme"], "dark");
         assert_eq!(written["mcpServers"]["other"]["command"], "node");
-        assert_eq!(written["mcpServers"]["buadive"]["args"], json!(["mcp"]));
+        assert_eq!(written["mcpServers"]["glide-native"]["args"], json!(["mcp"]));
 
         let _ = std::fs::remove_dir_all(dir);
     }

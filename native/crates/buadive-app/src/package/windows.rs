@@ -13,7 +13,7 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
-pub const ASSET: &str = "BUA-Dive-Setup.exe";
+pub const ASSET: &str = "Glide-Native-Setup.exe";
 
 pub fn installed_path() -> Result<PathBuf> {
     Ok(
