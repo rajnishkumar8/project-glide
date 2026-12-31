@@ -56,6 +56,7 @@ fn model_file(model: SpeechModel) -> PinnedFile {
         SpeechModel::GigaAm => (model.file_name(), "https://huggingface.co/handy-computer/gigaam-v4-e2e-rnnt-gguf/resolve/442d9ac7b0e71f6db48ad8021600a51bf48509c8/gigaam-v4-e2e-rnnt-Q8_0.gguf", 255076352, "debd6179b9948beba5c60c0944285e577f732610dd50dee1233884e4b46e3e29"),
         SpeechModel::WhisperUrdu => (model.file_name(), "https://huggingface.co/handy-computer/whisper-small-gguf/resolve/4afdc7942ecf1997f359deae48a63506b062eac4/whisper-small-Q5_K_M.gguf", 193749056, "326cd00c3e7217c751667c7c1600eaf7e0de174e186ca2c16b4bf590251c3c3b"),
         SpeechModel::Qwen3Asr => (model.file_name(), "https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/resolve/7e7c69a577fa2725dfedbe34b5e999336e30a19b/Qwen3-ASR-0.6B-Q4_K_M.gguf", 589560480, "5b58f32a58ffa2c8783e0b0963485623e286e6272d953dfc9e28bc3447dee0c0"),
+        SpeechModel::ParakeetTdt => (model.file_name(), "https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/parakeet-tdt-0.6b-v3-Q8_0.gguf", 739508576, "5859f77944efcd8eafa23a6350731960b2b55b2203df51f319665c807d802cc7"),
         SpeechModel::ParakeetUltra => (model.file_name(), "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q4_K_M.gguf", 486280096, "c69b7a5f9071a7afd8a1818ef7ae542c386c4b01ed0cac380c19a99947646bf9"),
     }
 }
@@ -572,7 +573,7 @@ fn cached_parakeet(root: &Path, pinned: PinnedFile) -> Option<PathBuf> {
 }
 
 async fn reuse_handy(model: SpeechModel) -> Option<PathBuf> {
-    if model != SpeechModel::ParakeetUltra { return None; }
+    if !matches!(model, SpeechModel::ParakeetUltra | SpeechModel::ParakeetTdt) { return None; }
     tokio::task::spawn_blocking(move || {
         let roots = [
             std::env::var_os("HF_HUB_CACHE").map(PathBuf::from),
