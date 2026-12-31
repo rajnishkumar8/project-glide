@@ -4,6 +4,7 @@ pub mod audio;
 pub mod credentials;
 pub mod native;
 pub mod perception;
+pub mod system;
 pub mod transcribe;
 use glide_core::{Action, App, DriverError, Outcome, PlatformDriver, WindowInfo};
 use std::{ffi::{c_void, OsString}, os::windows::ffi::OsStringExt, path::PathBuf, process::Command};
