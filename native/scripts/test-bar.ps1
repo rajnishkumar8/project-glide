@@ -75,6 +75,11 @@ try {
                 if (![BarProbe]::IsIconic($h)) { throw 'Keepalive defeated minimize' }
                 [BarProbe]::Send($h,0x112,0xf120,0,0)
                 Start-Sleep -Seconds 2
+                if ([BarProbe]::IsIconic($h)) { throw 'Restore failed' }
+                if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+                    & powershell.exe -NoProfile -NonInteractive -File "$PSScriptRoot\test-taskbar.ps1" -Bar $h.ToInt64()
+                    if ($LASTEXITCODE) { throw 'Explorer taskbar check failed' }
+                }
             }
             $actual = [BarProbe]::Bounds($h)
             if ([BarProbe]::IsIconic($h) -or ![BarProbe]::IsWindowVisible($h) -or

@@ -54,6 +54,9 @@ const RELEASE_HOTKEY: u32 = WM_APP + 20;
 const REBIND: u32 = WM_APP + 19;
 const WAKE: u32 = WM_APP + 18;
 const APPLY_PREFS: u32 = WM_APP + 21;
+const RESTORED: u32 = WM_APP + 22;
+// Explorer can activate a restored window after IsIconic has already turned false.
+static MINIMIZING_OR_RESTORING: AtomicBool = AtomicBool::new(false);
 static ACTIVE_KEY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static LENS_KEY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NOTCH_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
@@ -581,9 +584,27 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(1)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_SIZE => {
+            use windows::Win32::UI::WindowsAndMessaging::SIZE_MINIMIZED;
+            if wparam.0 == SIZE_MINIMIZED as usize {
+                MINIMIZING_OR_RESTORING.store(true, Ordering::Release);
+            } else if MINIMIZING_OR_RESTORING.load(Ordering::Acquire) {
+                unsafe { let _ = PostMessageW(hwnd, RESTORED, WPARAM(0), LPARAM(0)); }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        RESTORED => {
+            if !unsafe { IsIconic(hwnd).as_bool() }
+                && MINIMIZING_OR_RESTORING.swap(false, Ordering::AcqRel)
+            {
+                render_and_present(hwnd);
+            }
+            LRESULT(0)
+        }
         windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
             if wparam.0 & 0xffff != 0 && wparam.0 >> 16 == 0
                 && SHOW_TASKBAR.load(Ordering::Acquire)
+                && !MINIMIZING_OR_RESTORING.load(Ordering::Acquire)
                 && !unsafe { IsIconic(hwnd).as_bool() }
                 && !quick::is_typing() && pointer_on_taskbar()
             {
