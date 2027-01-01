@@ -902,6 +902,17 @@ pub struct AppConfig {
     /// Plain-English user instructions shown in Settings -> More -> Instructions
     #[serde(default)]
     pub custom_instructions: String,
+    /// Optional saved top-left screen coordinates for the draggable floating bar
+    #[serde(default)]
+    pub bar_x: Option<i32>,
+    #[serde(default)]
+    pub bar_y: Option<i32>,
+    /// Hide the floating bar from screenshots and screen recordings (`WDA_EXCLUDEFROMCAPTURE`)
+    #[serde(default = "default_true")]
+    pub exclude_from_capture: bool,
+    /// Show Project Glide in the Windows taskbar (closing from taskbar quits the app)
+    #[serde(default = "default_true")]
+    pub show_in_taskbar: bool,
     /// Opt-in Dive 4 Phase D4.6 experiments (all default OFF)
     #[serde(default)]
     pub dive4_experiments: Dive4ExperimentsConfig,
@@ -961,6 +972,10 @@ impl Default for AppConfig {
             confirm_risky_only: true,
             live_model: default_live_model(),
             custom_instructions: String::new(),
+            bar_x: None,
+            bar_y: None,
+            exclude_from_capture: true,
+            show_in_taskbar: true,
             dive4_experiments: Dive4ExperimentsConfig::default(),
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),

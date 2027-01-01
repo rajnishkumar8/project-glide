@@ -647,6 +647,9 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         start_in_background,
     });
 
+    #[cfg(windows)]
+    run_windows_headless(&deps, &rt);
+    #[cfg(not(windows))]
     companion::run_rune_companion(deps);
     tracing::info!("Companion exited cleanly; running shutdown and pending update finish");
 
@@ -668,6 +671,60 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         package::report_error(e);
     }
     result
+}
+
+#[cfg(windows)]
+fn run_windows_headless(deps: &Arc<companion::AppDeps>, rt: &tokio::runtime::Runtime) {
+    use std::sync::atomic::Ordering;
+    // Fast local probe immediately followed by live ACP/Codex model discovery in the background.
+    let disc_deps = Arc::clone(deps);
+    rt.spawn(async move {
+        let quick = probe_all_providers(false, &[]).await;
+        notch::set_providers(quick.clone());
+        notch::wake();
+        let live = probe_all_providers(true, &quick).await;
+        if disc_deps.quit_signal.load(Ordering::SeqCst) {
+            return;
+        }
+        notch::set_providers(live);
+        notch::wake();
+    });
+
+    let mut was_active = false;
+    let mut last_hidden = deps.config.read().hide_notch;
+    rt.block_on(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if deps.quit_signal.load(Ordering::SeqCst) {
+                if crate::gemini_live::active() {
+                    crate::gemini_live::stop();
+                }
+                break;
+            }
+            let running = deps.harness.status().running;
+            let hidden = deps.config.read().hide_notch;
+            if crate::gemini_live::active() && (running || deps.voice.is_listening() || hidden) {
+                crate::gemini_live::stop();
+            }
+            let listening = deps.voice.is_listening() || crate::gemini_live::active();
+            let open_req = deps.open_companion_signal.swap(false, Ordering::SeqCst)
+                | deps.instance.open_requested();
+            if open_req {
+                if hidden {
+                    let mut cfg = deps.config.write();
+                    cfg.hide_notch = false;
+                    let _ = cfg.save();
+                }
+                notch::open_settings();
+                notch::wake();
+            }
+            if ((running || listening) && !was_active) || hidden != last_hidden {
+                notch::wake();
+            }
+            was_active = running || listening;
+            last_hidden = hidden;
+        }
+    });
 }
 
 fn enable_codex_fast(cfg: &mut AppConfig) -> Result<()> {

@@ -4287,6 +4287,7 @@ fn apply_window_icon_from_exe() {
 }
 
 /// Launches the pure-Rust GPU-rendered Rune Companion App window.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn run_rune_companion(deps: Arc<AppDeps>) {
     // Rune's default fast exit ends the process via TerminateProcess/_exit without returning
     // from `App::run()`, which would skip `updates::finish()`, hotkey cleanup, and instance release.

@@ -37,6 +37,14 @@ pub(crate) static SETTINGS_REQUEST: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 #[cfg(windows)]
 mod quick;
+#[cfg(windows)]
+pub(crate) fn set_providers(list: Vec<buadive_providers::ProviderStatus>) {
+    quick::set_providers(list);
+}
+#[cfg(windows)]
+pub(crate) fn open_settings() {
+    quick::open_settings();
+}
 const FLOATING_GAP: f32 = 10.0;
 const IDLE_H: i32 = 42;
 const COMPACT_W: i32 = 342;

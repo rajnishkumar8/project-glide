@@ -2,7 +2,8 @@
 //! Rendered purely via `tiny-skia` + `Inter` directly attached to the floating pill —
 //! zero bulky IDE sidebar window, zero "Open full settings" bounce, zero jargon.
 use super::*;
-use buadive_core::{ProviderKind, SpeechModel, SteerEvent};
+use buadive_core::{ProviderKind, ReasoningEffort, SpeechModel, SteerEvent};
+use buadive_providers::{discovery::fallback_models, probe_all_providers, ModelInfo, ProviderStatus};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
@@ -19,6 +20,7 @@ pub(super) const PAGE_WORKFLOWS: usize = 9;
 pub(super) const PAGE_MORE: usize = 10;
 pub(super) const PAGE_COMMANDS: usize = 11;
 pub(super) const PAGE_INSTRUCTIONS: usize = 12;
+pub(super) const PAGE_MODELS: usize = 13;
 pub(super) const PAGE_WELCOME_1: usize = 20;
 pub(super) const PAGE_WELCOME_2: usize = 21;
 pub(super) const PAGE_WELCOME_3: usize = 22;
@@ -28,15 +30,16 @@ const HEADER_H: f32 = 42.0;
 const ROW_H: f32 = 44.0;
 const PAD_X: f32 = 14.0;
 const PANEL_W: f32 = IDLE_W as f32;
+const PAGE_SIZE: usize = 6;
 
 const ROOT_ITEMS: [(&str, &str, usize); 7] = [
-    ("Your AI", "Provider, model & Gemini Live", PAGE_YOUR_AI),
+    ("Your AI", "Providers, models & speed", PAGE_YOUR_AI),
     ("Voice and language", "Handy reuse, Whisper & mic", PAGE_VOICE),
     ("Ask before", "When Glide checks with you", PAGE_ASK_BEFORE),
-    ("Access and privacy", "Mic, shield & blocked apps", PAGE_ACCESS),
+    ("Access and privacy", "Taskbar, capture shield & hide", PAGE_ACCESS),
     ("Shortcuts", "Global hotkey & stop key", PAGE_SHORTCUT),
     ("Workflows", "Record & replay local controls", PAGE_WORKFLOWS),
-    ("More", "Commands, notes & setup", PAGE_MORE),
+    ("More", "Commands, position & notes", PAGE_MORE),
 ];
 
 const LANG_OPTIONS: [(&str, &str); 10] = [
@@ -62,9 +65,142 @@ static PAGE: AtomicUsize = AtomicUsize::new(PAGE_CLOSED);
 static TYPING_MODE: AtomicU8 = AtomicU8::new(0); // 0 = off, 1 = bar prompt, 2 = instructions
 static INSTALLING: AtomicBool = AtomicBool::new(false);
 static INSTALL_PCT: AtomicU8 = AtomicU8::new(0);
+static PROBING: AtomicBool = AtomicBool::new(false);
+static SWITCH_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
+static MODEL_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
 static INPUT_TEXT: Mutex<String> = Mutex::new(String::new());
 static TOAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 static HOVER_IDX: AtomicUsize = AtomicUsize::new(usize::MAX);
+static PROVIDERS: Mutex<Vec<ProviderStatus>> = Mutex::new(Vec::new());
+
+pub(super) fn set_providers(list: Vec<ProviderStatus>) {
+    *PROVIDERS.lock() = list;
+}
+
+fn provider_list_for_ui() -> Vec<ProviderKind> {
+    vec![
+        ProviderKind::Antigravity,
+        ProviderKind::OpenCode,
+        ProviderKind::Codex,
+        ProviderKind::Claude,
+        ProviderKind::Cursor,
+        ProviderKind::Grok,
+        ProviderKind::Kiro,
+        ProviderKind::Pi,
+        ProviderKind::GeminiByok,
+        ProviderKind::OpenAiByok,
+        ProviderKind::AnthropicByok,
+    ]
+}
+
+fn provider_status(kind: &ProviderKind) -> Option<ProviderStatus> {
+    PROVIDERS.lock().iter().find(|p| &p.kind == kind).cloned()
+}
+
+fn sorted_providers(cfg: &AppConfig) -> Vec<(ProviderKind, Option<ProviderStatus>, u8)> {
+    let mut rows: Vec<(ProviderKind, Option<ProviderStatus>, u8)> = provider_list_for_ui()
+        .into_iter()
+        .map(|k| {
+            let st = provider_status(&k);
+            // Rank: 0 = signed-in/ready, 1 = active or installed, 2 = BYOK, 3 = not installed
+            let rank = if cfg.provider == k {
+                0
+            } else if st.as_ref().is_some_and(|p| p.installed && p.signed_in == Some(true)) {
+                0
+            } else if st.as_ref().is_some_and(|p| p.installed) {
+                1
+            } else if k.is_byok() {
+                2
+            } else {
+                3
+            };
+            (k, st, rank)
+        })
+        .collect();
+    rows.sort_by_key(|(_, _, r)| *r);
+    rows
+}
+
+fn models_for(kind: &ProviderKind) -> Vec<ModelInfo> {
+    if let Some(st) = provider_status(kind) {
+        if !st.models.is_empty() {
+            return st.models;
+        }
+    }
+    fallback_models(kind)
+}
+
+fn current_model_label(cfg: &AppConfig) -> String {
+    let list = models_for(&cfg.provider);
+    if !cfg.model.trim().is_empty() {
+        if let Some(m) = list.iter().find(|m| m.id == cfg.model) {
+            return m.name.clone();
+        }
+        return cfg.model.clone();
+    }
+    list.first()
+        .map(|m| m.name.clone())
+        .unwrap_or_else(|| "Default".into())
+}
+
+fn refresh_providers(st: &NotchWindowState) {
+    if PROBING.swap(true, Ordering::AcqRel) {
+        toast("Already scanning installed AIs…");
+        return;
+    }
+    let last = PROVIDERS.lock().clone();
+    toast("Scanning AIs & models…");
+    st.shared.runtime.spawn(async move {
+        let live = probe_all_providers(true, &last).await;
+        let ready_count = live.iter().filter(|p| p.installed).count();
+        set_providers(live);
+        PROBING.store(false, Ordering::Release);
+        toast(format!("Found {ready_count} installed AI CLI(s)"));
+        wake();
+    });
+}
+
+fn provider_note(kind: &ProviderKind, st: Option<&ProviderStatus>, cfg: &AppConfig) -> (String, (u8, u8, u8)) {
+    if kind.is_byok() {
+        let has_key = match kind {
+            ProviderKind::GeminiByok => !cfg.account(kind).map_or(&cfg.byok, |a| &a.api).gemini_api_key.is_empty(),
+            ProviderKind::OpenAiByok => !cfg.byok.openai_api_key.is_empty(),
+            ProviderKind::AnthropicByok => !cfg.byok.anthropic_api_key.is_empty(),
+            _ => false,
+        };
+        if has_key {
+            let count = models_for(kind).len();
+            return (format!("Key in Vault · {count} models"), (120, 232, 185));
+        }
+        return ("Save key in Windows Vault".into(), (158, 184, 220));
+    }
+    match st {
+        Some(p) if p.installed && p.needs_update().is_some() => ("Update CLI to connect".into(), (248, 198, 108)),
+        Some(p) if p.installed && p.signed_in == Some(true) => {
+            let count = p.models.len();
+            let msg = if count > 0 {
+                format!("Ready · {count} models")
+            } else {
+                "Ready · signed in".into()
+            };
+            (msg, (120, 232, 185))
+        }
+        Some(p) if p.installed && p.signed_in == Some(false) => {
+            ("Installed · sign in via CLI".into(), (248, 198, 108))
+        }
+        Some(p) if p.installed => {
+            let count = p.models.len();
+            let msg = if count > 0 {
+                format!("Installed · {count} models")
+            } else {
+                "Installed · CLI detected".into()
+            };
+            (msg, (132, 206, 250))
+        }
+        _ if PROBING.load(Ordering::Acquire) => ("Scanning…".into(), (158, 184, 220)),
+        _ => ("Not installed on this PC".into(), (138, 158, 188)),
+    }
+}
 
 pub(super) fn welcome_marker() -> std::path::PathBuf {
     AppConfig::config_path().with_file_name("welcome-v1")
@@ -126,7 +262,7 @@ fn finish_welcome() {
 
 fn parent_page(page: usize) -> usize {
     match page {
-        PAGE_SWITCH_AI => PAGE_YOUR_AI,
+        PAGE_SWITCH_AI | PAGE_MODELS => PAGE_YOUR_AI,
         PAGE_MORE_MODELS => PAGE_VOICE,
         PAGE_COMMANDS | PAGE_INSTRUCTIONS => PAGE_MORE,
         PAGE_WELCOME_2 => PAGE_WELCOME_1,
@@ -265,11 +401,12 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             (true, false)
         }
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
-        PAGE_SWITCH_AI => click_switch_ai(ry, st),
+        PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
+        PAGE_MODELS => click_models(x, ry, st),
         PAGE_VOICE => click_voice(x, ry, st),
         PAGE_MORE_MODELS => click_more_models(ry, st),
         PAGE_ASK_BEFORE => click_ask_before(ry, st),
-        PAGE_ACCESS => (true, false),
+        PAGE_ACCESS => click_access(ry, st),
         PAGE_SHORTCUT => click_shortcut(ry, st),
         PAGE_WORKFLOWS => click_workflows(x, ry, st),
         PAGE_MORE => click_more(ry, st),
@@ -355,32 +492,63 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
 }
 
 fn set_provider(st: &NotchWindowState, kind: ProviderKind) {
+    let fallback = models_for(&kind)
+        .into_iter()
+        .next()
+        .map(|m| m.id)
+        .unwrap_or_default();
     let mut cfg = st.shared.config.write();
-    cfg.provider = kind;
-    match cfg.provider {
-        ProviderKind::GeminiByok if cfg.model.is_empty() || cfg.model == "gemini-helium" => {
-            cfg.model = "gemini-2.5-flash".into();
-        }
-        ProviderKind::OpenAiByok if cfg.model.is_empty() || cfg.model == "gemini-helium" => {
-            cfg.model = "gpt-4.1-mini".into();
-        }
-        ProviderKind::AnthropicByok if cfg.model.is_empty() || cfg.model == "gemini-helium" => {
-            cfg.model = "claude-sonnet-4-20250514".into();
-        }
-        _ => {}
+    cfg.select_account(kind.clone(), None, &fallback);
+    if cfg.model.is_empty() && !fallback.is_empty() {
+        cfg.model = fallback;
     }
     let _ = cfg.save();
+    MODEL_PAGE_IDX.store(0, Ordering::Release);
     toast(format!("Switched to {}", cfg.provider.display_name()));
 }
 
 fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    // Row 0: Switch AI
-    if (0.0..50.0).contains(&ry) {
+    // Row 0 (0..44): Active provider -> Switch AI
+    if (0.0..44.0).contains(&ry) {
+        SWITCH_PAGE_IDX.store(0, Ordering::Release);
         PAGE.store(PAGE_SWITCH_AI, Ordering::Release);
         return (true, false);
     }
-    // Row 1: Paste / Save API key via Windows Credential Manager | Forget
-    if (50.0..96.0).contains(&ry) {
+    // Row 1 (44..88): Active model -> Live model picker
+    if (44.0..88.0).contains(&ry) {
+        MODEL_PAGE_IDX.store(0, Ordering::Release);
+        PAGE.store(PAGE_MODELS, Ordering::Release);
+        return (true, false);
+    }
+    // Row 2 (88..134): Speed pills (Fast | Balanced | Thorough)
+    if (88.0..134.0).contains(&ry) {
+        let mut cfg = st.shared.config.write();
+        let third = PANEL_W / 3.0;
+        if x < third {
+            cfg.reasoning_effort = ReasoningEffort::None;
+            cfg.realtime_mode = true;
+            cfg.cli_isolation = true;
+            if cfg.provider == ProviderKind::Codex {
+                cfg.codex_fast = true;
+            }
+            toast("Speed: Fast (low latency)");
+        } else if x < third * 2.0 {
+            cfg.reasoning_effort = ReasoningEffort::Low;
+            cfg.realtime_mode = false;
+            cfg.cli_isolation = true;
+            toast("Speed: Balanced");
+        } else {
+            cfg.reasoning_effort = ReasoningEffort::Medium;
+            cfg.realtime_mode = false;
+            cfg.cli_isolation = false;
+            toast("Speed: Thorough (deeper reasoning)");
+        }
+        cfg.save_model();
+        let _ = cfg.save();
+        return (true, false);
+    }
+    // Row 3 (134..174): Paste / Save API key via Windows Credential Manager | Forget
+    if (134.0..174.0).contains(&ry) {
         if x < PANEL_W * 0.62 {
             paste_and_save_key(st);
         } else {
@@ -388,8 +556,8 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
         }
         return (true, false);
     }
-    // Row 2: Live model selector (Gemini 4 Live | Gemini 3.8 Live)
-    if (96.0..140.0).contains(&ry) {
+    // Row 4 (174..212): Live model selector (Gemini 4 Live | Gemini 3.8 Live)
+    if (174.0..212.0).contains(&ry) {
         let mut cfg = st.shared.config.write();
         cfg.live_model = if x < PANEL_W * 0.5 {
             "gemini-4-live".into()
@@ -401,8 +569,8 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
         toast(format!("Live model: {label}"));
         return (true, false);
     }
-    // Row 3: Start / Stop Gemini Live (Option A: mic-only, text replies)
-    if (140.0..192.0).contains(&ry) {
+    // Row 5 (212..258): Start / Stop Gemini Live (Option A: mic-only, text replies)
+    if (212.0..258.0).contains(&ry) {
         if crate::gemini_live::active() {
             crate::gemini_live::stop();
             toast("Live mic stopped");
@@ -476,20 +644,99 @@ fn forget_key(st: &NotchWindowState) {
     }
 }
 
-fn click_switch_ai(ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    let idx = (ry / ROW_H) as usize;
-    let kind = match idx {
-        0 => Some(ProviderKind::OpenCode),
-        1 => Some(ProviderKind::Codex),
-        2 => Some(ProviderKind::GeminiByok),
-        3 => Some(ProviderKind::OpenAiByok),
-        4 => Some(ProviderKind::AnthropicByok),
-        5 => Some(ProviderKind::Claude),
-        _ => None,
-    };
-    if let Some(k) = kind {
-        set_provider(st, k);
+fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    let cfg = st.shared.config.read().clone();
+    let list = sorted_providers(&cfg);
+    let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+    let cur_page = SWITCH_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
+    let footer_y = ROW_H * PAGE_SIZE as f32;
+    if ry >= footer_y {
+        if x < 104.0 {
+            refresh_providers(st);
+        } else if x >= PANEL_W - 88.0 && x < PANEL_W - 48.0 {
+            SWITCH_PAGE_IDX.store(cur_page.saturating_sub(1), Ordering::Release);
+        } else if x >= PANEL_W - 48.0 {
+            SWITCH_PAGE_IDX.store((cur_page + 1).min(pages - 1), Ordering::Release);
+        }
+        return (true, false);
+    }
+    let idx = cur_page * PAGE_SIZE + (ry / ROW_H) as usize;
+    if let Some((kind, _, _)) = list.get(idx) {
+        set_provider(st, kind.clone());
         PAGE.store(PAGE_YOUR_AI, Ordering::Release);
+    }
+    (true, false)
+}
+
+fn click_models(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    let kind = st.shared.config.read().provider.clone();
+    let list = models_for(&kind);
+    let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+    let cur_page = MODEL_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
+    let footer_y = ROW_H * PAGE_SIZE as f32;
+    if ry >= footer_y {
+        if x < 104.0 {
+            refresh_providers(st);
+        } else if x >= PANEL_W - 88.0 && x < PANEL_W - 48.0 {
+            MODEL_PAGE_IDX.store(cur_page.saturating_sub(1), Ordering::Release);
+        } else if x >= PANEL_W - 48.0 {
+            MODEL_PAGE_IDX.store((cur_page + 1).min(pages - 1), Ordering::Release);
+        }
+        return (true, false);
+    }
+    let idx = cur_page * PAGE_SIZE + (ry / ROW_H) as usize;
+    if let Some(m) = list.get(idx) {
+        let mut cfg = st.shared.config.write();
+        cfg.model = m.id.clone();
+        cfg.save_model();
+        let _ = cfg.save();
+        toast(format!("Model: {}", m.name));
+        PAGE.store(PAGE_YOUR_AI, Ordering::Release);
+    }
+    (true, false)
+}
+
+fn click_access(ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    let idx = (ry / 44.0) as usize;
+    match idx {
+        0 => {
+            let mut cfg = st.shared.config.write();
+            cfg.voice.enabled = !cfg.voice.enabled;
+            let on = cfg.voice.enabled;
+            let _ = cfg.save();
+            st.shared.voice.reload(cfg.voice.clone());
+            toast(if on { "Microphone ready" } else { "Microphone disabled" });
+        }
+        1 => {
+            let mut cfg = st.shared.config.write();
+            cfg.exclude_from_capture = !cfg.exclude_from_capture;
+            let excl = cfg.exclude_from_capture;
+            let _ = cfg.save();
+            drop(cfg);
+            platform::set_capture_excluded(excl);
+            toast(if excl {
+                "Hidden from screenshots & recordings"
+            } else {
+                "Visible in screenshots & recordings"
+            });
+        }
+        2 => {
+            let mut cfg = st.shared.config.write();
+            cfg.show_in_taskbar = !cfg.show_in_taskbar;
+            let show = cfg.show_in_taskbar;
+            let _ = cfg.save();
+            drop(cfg);
+            platform::set_taskbar_visible(show);
+            toast(if show { "Shown in taskbar" } else { "Tray icon only" });
+        }
+        3 => {
+            let mut cfg = st.shared.config.write();
+            cfg.hide_notch = true;
+            let _ = cfg.save();
+            close();
+            toast("Bar hidden · hotkey or tray restores it");
+        }
+        _ => {}
     }
     (true, false)
 }
@@ -687,7 +934,10 @@ fn click_ask_before(ry: f32, st: &NotchWindowState) -> (bool, bool) {
 }
 
 fn click_shortcut(ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    let idx = ((ry - 56.0) / 40.0) as usize;
+    if ry < 26.0 {
+        return (true, false);
+    }
+    let idx = ((ry - 26.0) / 40.0) as usize;
     if let Some(&(hotkey, label)) = SHORTCUT_PRESETS.get(idx) {
         let mut cfg = st.shared.config.write();
         let prev = cfg.hotkeys.toggle_notch.clone();
@@ -761,10 +1011,19 @@ fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
             toast(if slow { "Slower mouse enabled" } else { "Normal mouse speed" });
         }
         3 => {
+            let mut cfg = st.shared.config.write();
+            cfg.bar_x = None;
+            cfg.bar_y = None;
+            let _ = cfg.save();
+            drop(cfg);
+            platform::reset_position();
+            toast("Bar snapped back to top-center");
+        }
+        4 => {
             let _ = std::fs::remove_file(welcome_marker());
             PAGE.store(PAGE_WELCOME_1, Ordering::Release);
         }
-        4 => {
+        5 => {
             st.shared.quit.store(true, Ordering::SeqCst);
         }
         _ => {}
@@ -795,18 +1054,18 @@ fn aec_label(raw_bypass: bool) -> &'static str {
 fn panel_height(page: usize) -> f32 {
     match page {
         PAGE_ROOT => HEADER_H + ROW_H * ROOT_ITEMS.len() as f32 + 28.0,
-        PAGE_YOUR_AI => HEADER_H + 224.0,
-        PAGE_SWITCH_AI => HEADER_H + ROW_H * 6.0 + 14.0,
+        PAGE_YOUR_AI => HEADER_H + 282.0,
+        PAGE_SWITCH_AI | PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
         PAGE_VOICE => HEADER_H + 362.0,
         PAGE_MORE_MODELS => HEADER_H + ROW_H * 5.0 + 14.0,
         PAGE_ASK_BEFORE => HEADER_H + 54.0 * 3.0 + 20.0,
-        PAGE_ACCESS => HEADER_H + 190.0,
-        PAGE_SHORTCUT => HEADER_H + 196.0,
+        PAGE_ACCESS => HEADER_H + 272.0,
+        PAGE_SHORTCUT => HEADER_H + 170.0,
         PAGE_WORKFLOWS => {
             let count = crate::workflows::list_workflows().len().min(4);
             HEADER_H + 58.0 + (count.max(1) as f32) * 42.0 + 16.0
         }
-        PAGE_MORE => HEADER_H + ROW_H * 5.0 + 18.0,
+        PAGE_MORE => HEADER_H + ROW_H * 6.0 + 18.0,
         PAGE_COMMANDS => HEADER_H + 240.0,
         PAGE_INSTRUCTIONS => HEADER_H + 160.0,
         PAGE_WELCOME_1 | PAGE_WELCOME_2 | PAGE_WELCOME_3 => 272.0,
@@ -852,6 +1111,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         PAGE_ROOT => "Settings",
         PAGE_YOUR_AI => "‹  Your AI",
         PAGE_SWITCH_AI => "‹  Switch AI",
+        PAGE_MODELS => "‹  Choose model",
         PAGE_VOICE => "‹  Voice and language",
         PAGE_MORE_MODELS => "‹  More language packs",
         PAGE_ASK_BEFORE => "‹  Ask before",
@@ -893,68 +1153,134 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         }
         PAGE_YOUR_AI => {
             let api = cfg.account(&ProviderKind::GeminiByok).map_or(&cfg.byok, |a| &a.api);
-            let key_set = match cfg.provider {
+            let st_opt = provider_status(&cfg.provider);
+            let (note, note_rgb) = provider_note(&cfg.provider, st_opt.as_ref(), cfg);
+            // Row 0: Active provider
+            draw_lbl(&mut canvas, cfg.provider.display_name(), PAD_X, body_y + 18.0, 12.6, true, (238, 245, 255));
+            draw_lbl(&mut canvas, &note, PAD_X, body_y + 33.0, 10.0, false, note_rgb);
+            draw_lbl(&mut canvas, "Switch ›", width - 66.0, body_y + 24.0, 11.2, true, (125, 190, 255));
+
+            // Row 1: Active model -> Choose model
+            p.set_color(Color::from_rgba8(140, 185, 245, 28));
+            if let Some(div) = rounded_rect(PAD_X, PANEL_TOP + body_y + 43.0, width - PAD_X * 2.0, 1.0, 0.5) {
+                canvas.fill_path(&div, &p, FillRule::Winding, tr, None);
+            }
+            let model_name = current_model_label(cfg);
+            let model_count = models_for(&cfg.provider).len();
+            draw_lbl(&mut canvas, "Model", PAD_X, body_y + 61.0, 11.6, false, (162, 190, 224));
+            draw_lbl(&mut canvas, &model_name, PAD_X, body_y + 77.0, 11.8, true, (238, 245, 255));
+            let m_badge = format!("{model_count} ›");
+            draw_lbl(&mut canvas, &m_badge, width - 48.0, body_y + 69.0, 11.2, true, (125, 190, 255));
+
+            // Row 2: Speed pills (Fast | Balanced | Thorough)
+            let is_fast = cfg.realtime_mode || cfg.reasoning_effort == ReasoningEffort::None;
+            let is_thorough = !is_fast && matches!(cfg.reasoning_effort, ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh);
+            let is_bal = !is_fast && !is_thorough;
+            let sy = PANEL_TOP + body_y + 96.0;
+            let tw = (width - PAD_X * 2.0 - 12.0) / 3.0;
+            for (idx, (lbl, active)) in [("Fast", is_fast), ("Balanced", is_bal), ("Thorough", is_thorough)].iter().enumerate() {
+                let sx = PAD_X + idx as f32 * (tw + 6.0);
+                paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+                let tx = sx + if idx == 0 { 26.0 } else if idx == 1 { 16.0 } else { 14.0 };
+                draw_lbl(&mut canvas, lbl, tx, body_y + 115.0, 10.6, *active, (242, 248, 255));
+            }
+
+            // Row 3: Key buttons (Windows Credential Manager)
+            let has_key = match cfg.provider {
                 ProviderKind::GeminiByok => !api.gemini_api_key.is_empty(),
                 ProviderKind::OpenAiByok => !cfg.byok.openai_api_key.is_empty(),
                 ProviderKind::AnthropicByok => !cfg.byok.anthropic_api_key.is_empty(),
-                _ => true,
+                _ => false,
             };
-            // Switch AI row
-            draw_lbl(&mut canvas, cfg.provider.display_name(), PAD_X, body_y + 19.0, 13.0, true, (238, 245, 255));
-            draw_lbl(&mut canvas, if key_set { "Connected · Tap to switch" } else { "Key not saved yet" }, PAD_X, body_y + 34.0, 10.5, false, (162, 190, 224));
-            draw_lbl(&mut canvas, "Switch ›", width - 68.0, body_y + 25.0, 11.5, true, (125, 190, 255));
-
-            // Key buttons (Windows Credential Manager)
-            let ky = PANEL_TOP + body_y + 52.0;
-            paint_pill(&mut canvas, tr, PAD_X, ky, (width - PAD_X * 2.0) * 0.60 - 4.0, 32.0, (44, 96, 178, 230));
-            draw_lbl(&mut canvas, "Paste key → Vault", PAD_X + 12.0, body_y + 72.0, 11.2, true, (240, 247, 255));
+            let ky = PANEL_TOP + body_y + 138.0;
+            let kw = (width - PAD_X * 2.0) * 0.60 - 4.0;
+            paint_pill(&mut canvas, tr, PAD_X, ky, kw, 30.0, (44, 96, 178, 230));
+            draw_lbl(&mut canvas, if has_key { "Replace key → Vault" } else { "Paste key → Vault" }, PAD_X + 12.0, body_y + 157.0, 10.6, true, (240, 247, 255));
             let fx = PAD_X + (width - PAD_X * 2.0) * 0.60 + 4.0;
-            paint_pill(&mut canvas, tr, fx, ky, (width - PAD_X * 2.0) * 0.40 - 4.0, 32.0, (34, 52, 82, 235));
-            draw_lbl(&mut canvas, "Forget key", fx + 12.0, body_y + 72.0, 11.0, false, (210, 222, 242));
+            paint_pill(&mut canvas, tr, fx, ky, (width - PAD_X * 2.0) * 0.40 - 4.0, 30.0, (34, 52, 82, 235));
+            draw_lbl(&mut canvas, "Forget key", fx + 14.0, body_y + 157.0, 10.6, false, (210, 222, 242));
 
-            // Live model pills
+            // Row 4: Live model pills
             let is_g4 = cfg.live_model != "gemini-3.8-live";
-            let ly = PANEL_TOP + body_y + 100.0;
+            let ly = PANEL_TOP + body_y + 178.0;
             let hw = (width - PAD_X * 2.0 - 8.0) * 0.5;
-            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 32.0, if is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
-            draw_lbl(&mut canvas, "Gemini 4 Live", PAD_X + 14.0, body_y + 120.0, 11.0, is_g4, (242, 248, 255));
-            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 32.0, if !is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
-            draw_lbl(&mut canvas, "Gemini 3.8 Live", PAD_X + hw + 18.0, body_y + 120.0, 11.0, !is_g4, (242, 248, 255));
+            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 28.0, if is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+            draw_lbl(&mut canvas, "Gemini 4 Live", PAD_X + 16.0, body_y + 196.0, 10.6, is_g4, (242, 248, 255));
+            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 28.0, if !is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+            draw_lbl(&mut canvas, "Gemini 3.8 Live", PAD_X + hw + 20.0, body_y + 196.0, 10.6, !is_g4, (242, 248, 255));
 
-            // Live start/stop button
+            // Row 5: Live start/stop button
             let live_on = crate::gemini_live::active();
-            let by = PANEL_TOP + body_y + 144.0;
-            paint_pill(&mut canvas, tr, PAD_X, by, width - PAD_X * 2.0, 36.0, if live_on { (194, 56, 68, 255) } else { (34, 112, 214, 255) });
-            draw_lbl(&mut canvas, if live_on { "Stop Live mic" } else { "Start Live mic (text replies)" }, PAD_X + 16.0, body_y + 166.0, 12.0, true, (255, 255, 255));
+            let by = PANEL_TOP + body_y + 216.0;
+            paint_pill(&mut canvas, tr, PAD_X, by, width - PAD_X * 2.0, 34.0, if live_on { (194, 56, 68, 255) } else { (34, 112, 214, 255) });
+            draw_lbl(&mut canvas, if live_on { "Stop Live mic" } else { "Start Live mic (text replies)" }, PAD_X + 16.0, body_y + 237.0, 11.6, true, (255, 255, 255));
             let note = if live_on {
                 let st = crate::gemini_live::status_note();
                 if st.is_empty() { "Mic → Google · No screen sharing".into() } else { st }
             } else {
                 current_toast().unwrap_or_else(|| "Voice goes to Google · No screen sharing".into())
             };
-            draw_lbl(&mut canvas, &note, PAD_X, body_y + 200.0, 10.0, false, (162, 190, 224));
+            draw_lbl(&mut canvas, &note, PAD_X, body_y + 269.0, 9.6, false, (162, 190, 224));
         }
         PAGE_SWITCH_AI => {
-            let options = [
-                (ProviderKind::OpenCode, "OpenCode", "Uses your CLI login (free & pro)"),
-                (ProviderKind::Codex, "ChatGPT (Codex)", "Uses your ChatGPT plan"),
-                (ProviderKind::GeminiByok, "Google Gemini API", "Key stored in Windows Vault"),
-                (ProviderKind::OpenAiByok, "OpenAI API", "Key stored in Windows Vault"),
-                (ProviderKind::AnthropicByok, "Anthropic API", "Key stored in Windows Vault"),
-                (ProviderKind::Claude, "Claude Code", "Uses your Claude CLI login"),
-            ];
-            for (i, (kind, name, note)) in options.iter().enumerate() {
+            let list = sorted_providers(cfg);
+            let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+            let cur_page = SWITCH_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
+            for (i, (kind, st_opt, _)) in list.iter().skip(cur_page * PAGE_SIZE).take(PAGE_SIZE).enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 let active = cfg.provider == *kind;
                 if active {
                     paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (46, 106, 196, 95));
                 }
-                draw_lbl(&mut canvas, name, PAD_X, y + 18.0, 12.6, true, (238, 245, 255));
-                draw_lbl(&mut canvas, note, PAD_X, y + 33.0, 10.4, false, (162, 190, 224));
+                let (note, dot_rgb) = provider_note(kind, st_opt.as_ref(), cfg);
+                draw_lbl(&mut canvas, "●", PAD_X, y + 23.0, 9.0, true, dot_rgb);
+                draw_lbl(&mut canvas, kind.display_name(), PAD_X + 14.0, y + 18.0, 12.2, true, (238, 245, 255));
+                draw_lbl(&mut canvas, &note, PAD_X + 14.0, y + 33.0, 10.0, false, (162, 190, 224));
                 if active {
                     draw_lbl(&mut canvas, "✓", width - 28.0, y + 25.0, 14.0, true, (120, 212, 255));
                 }
             }
+            let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
+            draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
+            let pg = format!("{}/{}", cur_page + 1, pages);
+            draw_lbl(&mut canvas, &pg, width * 0.5 + 8.0, fy + 17.0, 10.0, false, (158, 184, 220));
+            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
+            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
+            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
+        }
+        PAGE_MODELS => {
+            let list = models_for(&cfg.provider);
+            let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+            let cur_page = MODEL_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
+            let cur_id = if cfg.model.trim().is_empty() {
+                list.first().map(|m| m.id.as_str()).unwrap_or("")
+            } else {
+                cfg.model.as_str()
+            };
+            for (i, m) in list.iter().skip(cur_page * PAGE_SIZE).take(PAGE_SIZE).enumerate() {
+                let y = body_y + i as f32 * ROW_H;
+                let active = cur_id == m.id;
+                if active {
+                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (46, 106, 196, 95));
+                }
+                draw_lbl(&mut canvas, &m.name, PAD_X, y + 18.0, 11.8, true, (238, 245, 255));
+                let sub = if m.description.is_empty() { &m.id } else { &m.description };
+                draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 9.8, false, (162, 190, 224));
+                if active {
+                    draw_lbl(&mut canvas, "✓", width - 28.0, y + 25.0, 14.0, true, (120, 212, 255));
+                }
+            }
+            let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
+            draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
+            let pg = format!("{}/{}", cur_page + 1, pages);
+            draw_lbl(&mut canvas, &pg, width * 0.5 + 8.0, fy + 17.0, 10.0, false, (158, 184, 220));
+            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
+            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
+            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
         }
         PAGE_VOICE => {
             let rt_ok = crate::install::voice_runtime_ready(&cfg.voice);
@@ -1063,27 +1389,65 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             draw_lbl(&mut canvas, "Press Esc anytime to stop immediately.", PAD_X, height - 10.0, 9.8, false, (140, 172, 212));
         }
         PAGE_ACCESS => {
-            let items = [
-                ("Microphone", if cfg.voice.enabled { "Ready (local)" } else { "Off" }),
-                ("Screen capture shield", "Active (hidden from screenshots)"),
-                ("Cloud sharing", if crate::gemini_live::active() { "Mic → Google Live" } else { "Local only until you ask" }),
-                ("Excluded apps", "Password managers & banks blocked"),
+            let items: [(&str, String, (u8, u8, u8), Option<&str>); 6] = [
+                (
+                    "Microphone",
+                    if cfg.voice.enabled { "Ready (local)".into() } else { "Off".into() },
+                    if cfg.voice.enabled { (132, 224, 184) } else { (176, 192, 214) },
+                    Some(if cfg.voice.enabled { "ON" } else { "OFF" }),
+                ),
+                (
+                    "Hide from recordings",
+                    if cfg.exclude_from_capture { "Hidden from OBS & screenshots".into() } else { "Visible in screen recordings".into() },
+                    if cfg.exclude_from_capture { (132, 224, 184) } else { (148, 200, 255) },
+                    Some(if cfg.exclude_from_capture { "ON" } else { "OFF" }),
+                ),
+                (
+                    "Show in taskbar",
+                    if cfg.show_in_taskbar { "Closing from taskbar quits Glide".into() } else { "Tray icon only".into() },
+                    if cfg.show_in_taskbar { (132, 224, 184) } else { (176, 192, 214) },
+                    Some(if cfg.show_in_taskbar { "ON" } else { "OFF" }),
+                ),
+                (
+                    "Hide bar now",
+                    "Use hotkey or tray icon to restore".into(),
+                    (148, 196, 250),
+                    Some("Hide"),
+                ),
+                (
+                    "Cloud sharing",
+                    if crate::gemini_live::active() { "Mic → Google Live".into() } else { "Local only until you ask".into() },
+                    (162, 190, 224),
+                    None,
+                ),
+                (
+                    "Excluded apps",
+                    "Password managers & banks blocked".into(),
+                    (132, 224, 184),
+                    None,
+                ),
             ];
-            for (i, (title, val)) in items.iter().enumerate() {
-                let y = body_y + i as f32 * 42.0;
-                draw_lbl(&mut canvas, title, PAD_X, y + 18.0, 12.2, true, (238, 245, 255));
-                draw_lbl(&mut canvas, val, PAD_X, y + 33.0, 10.2, false, (132, 224, 184));
+            for (i, (title, val, col, badge)) in items.iter().enumerate() {
+                let y = body_y + i as f32 * 44.0;
+                draw_lbl(&mut canvas, title, PAD_X, y + 18.0, 11.8, true, (238, 245, 255));
+                draw_lbl(&mut canvas, val, PAD_X, y + 33.0, 9.6, false, *col);
+                if let Some(b) = badge {
+                    let is_on = *b == "ON";
+                    paint_pill(&mut canvas, tr, width - 54.0, PANEL_TOP + y + 11.0, 40.0, 22.0, if is_on { (32, 116, 86, 240) } else { (32, 54, 88, 235) });
+                    draw_lbl(&mut canvas, b, width - 45.0, y + 26.0, 9.4, true, (240, 248, 255));
+                }
             }
         }
         PAGE_SHORTCUT => {
-            draw_lbl(&mut canvas, "Active shortcut", PAD_X, body_y + 20.0, 11.2, false, (162, 190, 224));
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 26.0, width - PAD_X * 2.0, 28.0, (32, 56, 94, 240));
-            draw_lbl(&mut canvas, &cfg.hotkeys.toggle_notch, PAD_X + 12.0, body_y + 44.0, 12.5, true, (240, 248, 255));
+            draw_lbl(&mut canvas, "Choose hotkey", PAD_X, body_y + 18.0, 11.2, false, (162, 190, 224));
             for (i, (key, label)) in SHORTCUT_PRESETS.iter().enumerate() {
-                let y = body_y + 60.0 + i as f32 * 40.0;
+                let y = body_y + 28.0 + i as f32 * 40.0;
                 let active = cfg.hotkeys.toggle_notch.eq_ignore_ascii_case(key);
-                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (53, 134, 246, 220) } else { (27, 43, 70, 235) });
+                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (53, 134, 246, 235) } else { (27, 43, 70, 235) });
                 draw_lbl(&mut canvas, label, PAD_X + 12.0, y + 20.0, 11.5, active, (238, 245, 255));
+                if active {
+                    draw_lbl(&mut canvas, "✓", width - 36.0, y + 21.0, 12.5, true, (244, 250, 255));
+                }
             }
             draw_lbl(&mut canvas, "Esc always cancels active actions.", PAD_X, height - 10.0, 9.8, false, (140, 172, 212));
         }
@@ -1109,13 +1473,14 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("What you can say", "Quick voice examples"),
                 ("Instructions", if cfg.custom_instructions.is_empty() { "Add preferences" } else { "Edit saved notes" }),
                 ("Slower mouse", if slow { "On — easy to follow" } else { "Off — faster pointer" }),
+                ("Reset bar position", "Snap back to top-center"),
                 ("Run welcome setup again", "Re-open onboarding cards"),
                 ("Quit Project Glide", "Exit tray & floating bar"),
             ];
             for (i, (label, sub)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
-                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.6, true, if i == 4 { (255, 168, 168) } else { (238, 245, 255) });
-                draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.2, false, (162, 190, 224));
+                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.4, true, if i == 5 { (255, 168, 168) } else { (238, 245, 255) });
+                draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.0, false, (162, 190, 224));
             }
         }
         PAGE_COMMANDS => {
@@ -1239,8 +1604,8 @@ fn paint_welcome(
             let cards = [
                 ("OpenCode", "Uses your CLI login"),
                 ("ChatGPT (Codex)", "Uses your ChatGPT plan"),
-                ("Google Gemini API", "Saved in Windows Vault"),
-                ("OpenAI API", "Saved in Windows Vault"),
+                ("Google Gemini API", "Save key in Windows Vault"),
+                ("OpenAI API", "Save key in Windows Vault"),
             ];
             for (i, (t, s)) in cards.iter().enumerate() {
                 let y = PANEL_TOP + 62.0 + i as f32 * 40.0;
@@ -1285,6 +1650,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("settings", PAGE_ROOT),
         ("your-ai", PAGE_YOUR_AI),
         ("switch-ai", PAGE_SWITCH_AI),
+        ("models", PAGE_MODELS),
         ("voice", PAGE_VOICE),
         ("more-models", PAGE_MORE_MODELS),
         ("ask-before", PAGE_ASK_BEFORE),

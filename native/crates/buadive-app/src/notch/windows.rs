@@ -8,25 +8,29 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS,
-    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
+    GetAsyncKeyState, RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent,
+    UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, IsWindowVisible, KillTimer,
-    LoadCursorW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    GetWindowLongPtrW, SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage,
-    UpdateLayeredWindow, CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, IDI_APPLICATION, MA_ACTIVATE, MA_NOACTIVATE, MF_SEPARATOR, MF_STRING,
-    MSG, SM_CXSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
-    SW_HIDE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_CHAR, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
-    WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, LoadImageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
+    SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW,
+    CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
+    IDC_SIZEALL, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE,
+    MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
@@ -40,13 +44,141 @@ const TIMER_POINTER_ID: usize = 3;
 const TRAY_ICON_ID: u32 = 0xBD02;
 const WM_TRAY_ICON: u32 = WM_APP + 17;
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
+const TRAY_TOGGLE_BAR_ID: usize = 3;
+const TRAY_RESET_POS_ID: usize = 4;
 
 const RELEASE_HOTKEY: u32 = WM_APP + 20;
 const REBIND: u32 = WM_APP + 19;
 const WAKE: u32 = WM_APP + 18;
+const APPLY_PREFS: u32 = WM_APP + 21;
 static ACTIVE_KEY: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 static LENS_KEY_ACTIVE: AtomicBool = AtomicBool::new(false);
 static NOTCH_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static CAPTURE_EXCLUDED: AtomicBool = AtomicBool::new(true);
+static SHOW_TASKBAR: AtomicBool = AtomicBool::new(true);
+static CUSTOM_POS: parking_lot::Mutex<Option<(i32, i32)>> = parking_lot::Mutex::new(None);
+
+#[derive(Clone, Copy, Default)]
+struct DragState {
+    armed: bool,
+    dragging: bool,
+    start_cursor: (i32, i32),
+    start_origin: (i32, i32),
+    win_w: i32,
+    win_h: i32,
+}
+
+static DRAG: parking_lot::Mutex<DragState> = parking_lot::Mutex::new(DragState {
+    armed: false,
+    dragging: false,
+    start_cursor: (0, 0),
+    start_origin: (0, 0),
+    win_w: 0,
+    win_h: 0,
+});
+
+pub(super) fn set_capture_excluded(excluded: bool) {
+    CAPTURE_EXCLUDED.store(excluded, Ordering::Release);
+    let raw = NOTCH_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), APPLY_PREFS, WPARAM(1), LPARAM(0));
+        }
+    }
+}
+
+pub(super) fn set_taskbar_visible(visible: bool) {
+    SHOW_TASKBAR.store(visible, Ordering::Release);
+    let raw = NOTCH_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), APPLY_PREFS, WPARAM(2), LPARAM(0));
+        }
+    }
+}
+
+pub(super) fn reset_position() {
+    *CUSTOM_POS.lock() = None;
+    let raw = NOTCH_HWND.load(Ordering::Acquire);
+    if raw != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(raw as *mut _), WAKE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn clamp_to_virtual_screen(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        )
+    };
+    if vw <= 0 || vh <= 0 {
+        return (x, y);
+    }
+    let min_x = vx;
+    let max_x = (vx + vw - w.min(vw)).max(min_x);
+    let min_y = vy;
+    let max_y = (vy + vh - h.min(vh).max(40)).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+fn apply_exe_icons(hwnd: HWND) {
+    unsafe {
+        let Ok(hmod) = GetModuleHandleW(None) else { return };
+        let res_id = PCWSTR(1usize as *const u16);
+        if let Ok(sm) = LoadImageW(hmod, res_id, IMAGE_ICON, 16, 16, LR_DEFAULTCOLOR) {
+            if !sm.is_invalid() {
+                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(sm.0 as isize));
+            }
+        }
+        if let Ok(lg) = LoadImageW(hmod, res_id, IMAGE_ICON, 48, 48, LR_DEFAULTCOLOR) {
+            if !lg.is_invalid() {
+                let _ = SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(lg.0 as isize));
+            }
+        }
+    }
+}
+
+fn apply_capture_affinity(hwnd: HWND) {
+    let excluded = CAPTURE_EXCLUDED.load(Ordering::Acquire);
+    let affinity = if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd, affinity);
+    }
+}
+
+fn apply_taskbar_style(hwnd: HWND) {
+    let show = SHOW_TASKBAR.load(Ordering::Acquire);
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let app = WS_EX_APPWINDOW.0 as isize;
+        let tool = WS_EX_TOOLWINDOW.0 as isize;
+        let next = if show { (ex | app) & !tool } else { (ex | tool) & !app };
+        if next != ex {
+            let was_visible = IsWindowVisible(hwnd).as_bool();
+            if was_visible {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            if was_visible {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+        }
+    }
+}
 
 pub fn release_shortcut() {
     let raw = NOTCH_HWND.load(Ordering::Acquire);
@@ -113,7 +245,7 @@ fn sync_pointer_timer(hwnd: HWND) {
 }
 
 fn check_pointer(hwnd: HWND) {
-    if buadive_cursor::input::is_synthetic_pointer_active() {
+    if CUSTOM_POS.lock().is_some() || buadive_cursor::input::is_synthetic_pointer_active() {
         return;
     }
     let Some((x, y)) = buadive_cursor::cursor_pos() else { return };
@@ -129,24 +261,40 @@ fn check_pointer(hwnd: HWND) {
 
 pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     let display = pointer_display();
-    let (init_x, top) = panel_origin(display.monitor_rect, IDLE_W, 0);
+    let (init_excl, init_taskbar, saved_pos) = {
+        let c = shared.config.read();
+        (c.exclude_from_capture, c.show_in_taskbar, c.bar_x.zip(c.bar_y))
+    };
+    CAPTURE_EXCLUDED.store(init_excl, Ordering::Release);
+    SHOW_TASKBAR.store(init_taskbar, Ordering::Release);
+    *CUSTOM_POS.lock() = saved_pos;
+    let (init_x, top) = saved_pos
+        .map(|(x, y)| clamp_to_virtual_screen(x, y, IDLE_W, IDLE_H))
+        .unwrap_or_else(|| panel_origin(display.monitor_rect, IDLE_W, 0));
 
     let hwnd = unsafe {
         let hinstance = GetModuleHandleW(None)?;
         let class_name = w!("ProjectGlideDynamicNotchClass");
         let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(notch_wnd_proc),
             hInstance: hinstance.into(),
+            hIcon: LoadIconW(hinstance, PCWSTR(1usize as _))
+                .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+                .unwrap_or_default(),
             lpszClassName: class_name,
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
 
+        let ex_style = WS_EX_LAYERED
+            | WS_EX_TOPMOST
+            | WS_EX_NOACTIVATE
+            | if init_taskbar { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            ex_style,
             class_name,
-            w!("ProjectGlide Dynamic Notch"),
+            w!("Project Glide"),
             WS_POPUP,
             init_x,
             top,
@@ -158,10 +306,11 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
             None,
         )?;
         if hwnd.0.is_null() {
-            return Err(anyhow!("CreateWindowExW for Dynamic Notch returned null"));
+            return Err(anyhow!("CreateWindowExW for Project Glide bar returned null"));
         }
-        // Exclude the Dynamic Notch from desktop screenshots sent to AI models.
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        apply_exe_icons(hwnd);
+        // Hide from screenshots/recordings by default; user can toggle in Settings -> Access and privacy.
+        apply_capture_affinity(hwnd);
 
         let (hotkey_str, lens_hotkey_str) = {
             let c = shared.config.read();
@@ -254,12 +403,14 @@ fn taskbar_created() -> u32 {
 
 /// Shows the tray menu at the pointer and waits for a choice. Do not hold the state lock here:
 /// the menu runs its own message loop, which keeps delivering timers to the notch.
-fn pick_tray_command(hwnd: HWND) -> Option<TrayCommand> {
+fn pick_tray_command(hwnd: HWND) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
-            return Some(TrayCommand::Open);
+            return TrayCommand::Open.id();
         };
-        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Open.id(), w!("Open Project Glide"));
+        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Open.id(), w!("Open Settings"));
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_TOGGLE_BAR_ID, w!("Show / Hide Bar"));
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_RESET_POS_ID, w!("Reset Bar Position"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Quit.id(), w!("Quit Project Glide"));
         let mut pt = POINT::default();
@@ -277,7 +428,7 @@ fn pick_tray_command(hwnd: HWND) -> Option<TrayCommand> {
         );
         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        TrayCommand::from_id(picked.0 as usize)
+        picked.0 as usize
     }
 }
 
@@ -362,14 +513,56 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(0)
         }
+        APPLY_PREFS => {
+            if wparam.0 == 1 {
+                apply_capture_affinity(hwnd);
+            } else if wparam.0 == 2 {
+                apply_taskbar_style(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if let Some(st) = state_slot().lock().as_ref() {
+                st.shared.quit.store(true, Ordering::SeqCst);
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_TRAY_ICON => {
             let ev = (lparam.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP {
                 toggle_mic(hwnd);
             } else if ev == WM_RBUTTONUP {
-                if let Some(command) = pick_tray_command(hwnd) {
+                let picked = pick_tray_command(hwnd);
+                if picked == TRAY_TOGGLE_BAR_ID {
+                    if let Some(st) = state_slot().lock().as_ref() {
+                        let mut cfg = st.shared.config.write();
+                        cfg.hide_notch = !cfg.hide_notch;
+                        let _ = cfg.save();
+                    }
+                    keep_notch_always_on_top(hwnd, true);
+                } else if picked == TRAY_RESET_POS_ID {
+                    if let Some(st) = state_slot().lock().as_ref() {
+                        let mut cfg = st.shared.config.write();
+                        cfg.bar_x = None;
+                        cfg.bar_y = None;
+                        cfg.hide_notch = false;
+                        let _ = cfg.save();
+                    }
+                    *CUSTOM_POS.lock() = None;
+                    keep_notch_always_on_top(hwnd, true);
+                } else if let Some(command) = TrayCommand::from_id(picked) {
                     match command {
                         TrayCommand::Open => {
+                            if let Some(st) = state_slot().lock().as_ref() {
+                                let mut cfg = st.shared.config.write();
+                                if cfg.hide_notch {
+                                    cfg.hide_notch = false;
+                                    let _ = cfg.save();
+                                }
+                            }
                             quick::open_settings();
                             render_and_present(hwnd);
                         }
@@ -386,6 +579,36 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let mut drag_move: Option<(i32, i32)> = None;
+            {
+                let mut d = DRAG.lock();
+                if d.armed {
+                    let mut cur = POINT::default();
+                    if unsafe { GetCursorPos(&mut cur).is_ok() } {
+                        let dx = cur.x - d.start_cursor.0;
+                        let dy = cur.y - d.start_cursor.1;
+                        if !d.dragging && (dx.abs() > 4 || dy.abs() > 4) {
+                            d.dragging = true;
+                        }
+                        if d.dragging {
+                            let (nx, ny) = clamp_to_virtual_screen(
+                                d.start_origin.0 + dx,
+                                d.start_origin.1 + dy,
+                                d.win_w,
+                                d.win_h,
+                            );
+                            *CUSTOM_POS.lock() = Some((nx, ny));
+                            drag_move = Some((nx, ny));
+                        }
+                    }
+                }
+            }
+            if let Some((nx, ny)) = drag_move {
+                unsafe {
+                    let _ = SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+                return LRESULT(0);
+            }
             let changed = {
                 let mut guard = state_slot().lock();
                 if let Some(st) = guard.as_mut() {
@@ -439,9 +662,52 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_LBUTTONDBLCLK => {
+            let x = (lparam.0 & 0xFFFF) as i16 as i32;
+            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let scale = state_slot().lock().as_ref().map_or(1.0, |st| st.scale.max(0.5));
+            let lx = x as f32 / scale;
+            let ly = y as f32 / scale;
+            if lx < 38.0 && ly < 44.0 {
+                if let Some(st) = state_slot().lock().as_ref() {
+                    let mut cfg = st.shared.config.write();
+                    cfg.bar_x = None;
+                    cfg.bar_y = None;
+                    let _ = cfg.save();
+                }
+                *CUSTOM_POS.lock() = None;
+                render_and_present(hwnd);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (is_drag_handle, expanded) = state_slot()
+                .lock()
+                .as_ref()
+                .map_or((false, false), |st| {
+                    let s = st.scale.max(0.5);
+                    (!st.expanded && (x as f32 / s) < 38.0 && (y as f32 / s) < 44.0, st.expanded)
+                });
+            if is_drag_handle && !expanded {
+                let mut cur = POINT::default();
+                let mut rect = windows::Win32::Foundation::RECT::default();
+                unsafe {
+                    let _ = GetCursorPos(&mut cur);
+                    let _ = GetWindowRect(hwnd, &mut rect);
+                    SetCapture(hwnd);
+                }
+                *DRAG.lock() = DragState {
+                    armed: true,
+                    dragging: false,
+                    start_cursor: (cur.x, cur.y),
+                    start_origin: (rect.left, rect.top),
+                    win_w: (rect.right - rect.left).max(1),
+                    win_h: (rect.bottom - rect.top).max(1),
+                };
+                return LRESULT(0);
+            }
             let result = state_slot().lock().as_ref().map(|st| {
                 if !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact {
                     quick::click(x as f32 / st.scale.max(0.5), y as f32 / st.scale.max(0.5), st)
@@ -460,6 +726,40 @@ unsafe extern "system" fn notch_wnd_proc(
                 }
             }
             LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let ended_drag = {
+                let mut d = DRAG.lock();
+                if d.armed {
+                    let was_dragging = d.dragging;
+                    d.armed = false;
+                    d.dragging = false;
+                    Some(was_dragging)
+                } else {
+                    None
+                }
+            };
+            if let Some(was_dragging) = ended_drag {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if was_dragging {
+                    if let Some((nx, ny)) = *CUSTOM_POS.lock() {
+                        if let Some(st) = state_slot().lock().as_mut() {
+                            let mut cfg = st.shared.config.write();
+                            cfg.bar_x = Some(nx);
+                            cfg.bar_y = Some(ny);
+                            let _ = cfg.save();
+                            drop(cfg);
+                            let mon = buadive_cursor::MonitorBinding::from_physical_point(nx + 20, ny + 20);
+                            update_display(st, &mon);
+                        }
+                        render_and_present(hwnd);
+                    }
+                }
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
@@ -495,8 +795,23 @@ unsafe extern "system" fn notch_wnd_proc(
         }
         WM_NCHITTEST => LRESULT(HTCLIENT as isize),
         WM_SETCURSOR => {
-            let hand = quick::is_open() || is_cursor_over_interactive(hwnd);
-            if let Ok(cur) = unsafe { LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }) } {
+            let cursor_id = {
+                let mut pt = POINT::default();
+                let over_handle = unsafe {
+                    GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool()
+                } && state_slot().lock().as_ref().is_some_and(|st| {
+                    let s = st.scale.max(0.5);
+                    !st.expanded && (pt.x as f32 / s) < 38.0 && (pt.y as f32 / s) < 44.0
+                });
+                if over_handle {
+                    IDC_SIZEALL
+                } else if quick::is_open() || is_cursor_over_interactive(hwnd) {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                }
+            };
+            if let Ok(cur) = unsafe { LoadCursorW(None, cursor_id) } {
                 unsafe { SetCursor(cur) };
                 return LRESULT(1);
             }
@@ -627,8 +942,13 @@ pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, floating: bool) 
 fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, floating: bool) {
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
-    let (screen_x, screen_y) = DISPLAY.get()
-        .map_or((screen_x, screen_y), |bounds| panel_origin(bounds, w, screen_y));
+    let custom = *CUSTOM_POS.lock();
+    let (screen_x, screen_y) = match custom {
+        Some((cx, cy)) => clamp_to_virtual_screen(cx, cy, w, h),
+        None => DISPLAY
+            .get()
+            .map_or((screen_x, screen_y), |bounds| panel_origin(bounds, w, screen_y)),
+    };
     unsafe {
         let mem_dc = CreateCompatibleDC(None);
         if mem_dc.is_invalid() {
@@ -662,8 +982,8 @@ fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, fl
         }
         let old = SelectObject(mem_dc, hbmp);
         let mut dst_pt = POINT { x: screen_x, y: screen_y };
-        // Only floating panels need to clear a top-docked taskbar.
-        if floating {
+        // Only default-docked floating panels need to clear a top-docked taskbar.
+        if floating && custom.is_none() {
             use windows::Win32::Graphics::Gdi::{
                 GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             };

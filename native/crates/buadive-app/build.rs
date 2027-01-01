@@ -12,11 +12,12 @@ fn main() {
 
 #[cfg(windows)]
 fn windows_resources(logo: &image::RgbaImage, out: &std::path::Path) {
-    let ico = out.join("buadive.ico");
-    logo.save(&ico).unwrap();
+    let ico = out.join("glide.ico");
+    logo.save_with_format(&ico, image::ImageFormat::Ico).unwrap();
     winresource::WindowsResource::new()
         .set_icon(ico.to_str().unwrap())
         .set("ProductName", "Project Glide")
         .set("FileDescription", "Project Glide")
-        .compile().unwrap();
+        .compile()
+        .unwrap();
 }
