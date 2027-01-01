@@ -1765,7 +1765,10 @@ mod tests {
         assert_eq!(early_launch(&final_ev("Close tab"), None).unwrap().args["keys"], key("w"));
         assert!(early_launch(&partial("Close Paint"), None).is_none());
         assert!(early_launch(&final_ev("Close GlideForth"), None).is_none());
-        assert!(early_launch(&final_ev("Close Paint and open Notepad"), None).is_none());
+        assert!(launch_with_catalog_state("Close Paint and open Notepad", true, None).is_none());
+        let compound = early_launch(&final_ev("Close Paint and open Notepad"), None).unwrap();
+        assert_eq!(compound.args, json!({"action": "close", "title": "paint"}));
+        assert!(compound.has_trailing_clause);
         assert!(early_launch(&final_ev("Close popup"), None).is_none());
     }
 
