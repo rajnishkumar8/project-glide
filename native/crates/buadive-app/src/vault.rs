@@ -25,11 +25,20 @@ fn fields<'a>(api: &'a mut ByokConfig, kind: &ProviderKind) -> Option<(&'a mut S
     }
 }
 
+// Bind a gateway credential to both the account and its exact endpoint.
+// Editing a saved URL must never forward a key to a different server.
+fn endpoint_slot(name: String, url: &str) -> String {
+    use sha2::{Digest, Sha256};
+    if url.is_empty() { name } else {
+        format!("{:x}", Sha256::digest(format!("{name}\0{url}").as_bytes()))
+    }
+}
+
 pub fn restore(cfg: &mut AppConfig) {
     let read = |api: &mut ByokConfig, kind: &ProviderKind, account| {
         if let (Some(target), Some((key, url))) = (slot(kind, account), fields(api, kind)) {
-            if url.trim().is_empty() {
-                match WindowsCredentialStore.load(&target) {
+            {
+                match WindowsCredentialStore.load(&endpoint_slot(target, url)) {
                     Ok(Some(value)) => *key = value,
                     Ok(None) => (),
                     Err(_) => tracing::warn!("Credential Manager unavailable"),
@@ -47,7 +56,9 @@ pub fn restore(cfg: &mut AppConfig) {
 
 pub fn forget(cfg: &AppConfig) -> anyhow::Result<()> {
     if let Some(name) = slot(&cfg.provider, cfg.account_id(&cfg.provider)) {
-        WindowsCredentialStore.delete(&name).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut api = cfg.api().clone();
+        let (_, url) = fields(&mut api, &cfg.provider).unwrap();
+        WindowsCredentialStore.delete(&endpoint_slot(name, url)).map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     Ok(())
 }
@@ -57,8 +68,7 @@ pub fn save(cfg: &AppConfig) -> anyhow::Result<()> {
         .ok_or_else(|| anyhow::anyhow!("This connection cannot save keys"))?;
     let mut api = cfg.api().clone();
     let (key, url) = fields(&mut api, &cfg.provider).unwrap();
-    anyhow::ensure!(url.trim().is_empty(), "Custom server keys are session only");
-    WindowsCredentialStore.save(&name, key).map_err(|e| anyhow::anyhow!("{e}"))
+    WindowsCredentialStore.save(&endpoint_slot(name, url), key).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 #[test]
@@ -67,6 +77,7 @@ fn vault_roundtrip() {
     let a = slot(&ProviderKind::GeminiByok, Some(id)).unwrap();
     let b = slot(&ProviderKind::OpenAiByok, Some(id)).unwrap();
     assert_ne!(a, b);
+    assert_ne!(endpoint_slot(b.clone(), "https://one.test/v1"), endpoint_slot(b.clone(), "https://two.test/v1"));
     let mut store = WindowsCredentialStore;
     store.save(&a, "synthetic-glide-test").unwrap();
     let stored = store.load(&a);

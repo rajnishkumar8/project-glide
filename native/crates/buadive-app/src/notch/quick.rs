@@ -2,6 +2,14 @@
 //! Rendered purely via `tiny-skia` + `Inter` directly attached to the floating pill —
 //! zero bulky IDE sidebar window, zero "Open full settings" bounce, zero jargon.
 use super::*;
+#[path = "connections.rs"]
+mod connections;
+use connections::{ROUTES, KEYS, FORM, LOCAL, LIVE, UPDATES};
+static SETUP: AtomicBool = AtomicBool::new(false);
+
+fn connected_page() -> usize {
+    if SETUP.swap(false, Ordering::AcqRel) { PAGE_WELCOME_3 } else { PAGE_YOUR_AI }
+}
 use buadive_core::{ProviderKind, ReasoningEffort, SpeechModel, SteerEvent};
 use buadive_providers::{discovery::fallback_models, probe_all_providers, ModelInfo, ProviderStatus};
 use parking_lot::Mutex;
@@ -101,6 +109,7 @@ fn provider_status(kind: &ProviderKind) -> Option<ProviderStatus> {
 fn sorted_providers(cfg: &AppConfig) -> Vec<(ProviderKind, Option<ProviderStatus>, u8)> {
     let mut rows: Vec<(ProviderKind, Option<ProviderStatus>, u8)> = provider_list_for_ui()
         .into_iter()
+        .filter(|k| !k.is_byok())
         .map(|k| {
             let st = provider_status(&k);
             // Rank: 0 = signed-in/ready, 1 = active or installed, 2 = BYOK, 3 = not installed
@@ -231,7 +240,7 @@ pub(super) fn has_draft() -> bool {
 }
 
 fn editor(mode: u8) -> &'static Mutex<String> {
-    if mode == 2 { &INPUT_TEXT } else { &PROMPT }
+    match mode { 2 => &INPUT_TEXT, 3..=5 => connections::field(mode), _ => &PROMPT }
 }
 
 pub(super) fn open_settings() {
@@ -240,6 +249,8 @@ pub(super) fn open_settings() {
 }
 
 pub(super) fn close() {
+    connections::leave();
+    SETUP.store(false, Ordering::Release);
     stop_typing();
     PAGE.store(PAGE_CLOSED, Ordering::Release);
 }
@@ -271,7 +282,9 @@ fn finish_welcome() {
 
 fn parent_page(page: usize) -> usize {
     match page {
-        PAGE_SWITCH_AI | PAGE_MODELS => PAGE_YOUR_AI,
+        ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
+        FORM | KEYS | LOCAL | PAGE_SWITCH_AI => if SETUP.load(Ordering::Acquire) { PAGE_WELCOME_2 } else { ROUTES },
+        UPDATES => PAGE_MORE,
         PAGE_MORE_MODELS => PAGE_VOICE,
         PAGE_COMMANDS | PAGE_INSTRUCTIONS => PAGE_MORE,
         PAGE_WELCOME_2 => PAGE_WELCOME_1,
@@ -289,7 +302,7 @@ pub(super) fn handle_char(ch: char) -> bool {
         return false;
     }
     let mut buf = editor(mode).lock();
-    let max_len = if mode == 2 { 320 } else { 240 };
+    let max_len = if mode >= 3 { 1024 } else if mode == 2 { 320 } else { 240 };
     if buf.chars().count() < max_len {
         buf.push(ch);
         return true;
@@ -301,6 +314,10 @@ pub(super) fn handle_char(ch: char) -> bool {
 /// Returns `(handled, release_focus)`.
 pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     let mode = TYPING_MODE.load(Ordering::Acquire);
+    if mode >= 3 && matches!(vk, 0x0D | 0x1B) {
+        stop_typing();
+        return (true, true);
+    }
     if mode == 0 && vk == 0x1B && is_open() {
         let page = PAGE.load(Ordering::Acquire);
         PAGE.store(parent_page(page), Ordering::Release);
@@ -311,7 +328,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     }
     if vk == 0x56 && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) } < 0 {
         if let Ok(text) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
-            for ch in text.chars().take(320) { handle_char(ch); }
+            for ch in text.chars().take(1024) { handle_char(ch); }
         }
         return (true, false);
     }
@@ -357,7 +374,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
 pub(super) fn update_hover(_x: f32, y: f32) -> bool {
     let prev = HOVER_IDX.load(Ordering::Acquire);
     let page = PAGE.load(Ordering::Acquire);
-    let next = if page == PAGE_ROOT && y >= PANEL_TOP + HEADER_H {
+    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL) && y >= PANEL_TOP + HEADER_H {
         let idx = ((y - PANEL_TOP - HEADER_H) / ROW_H) as usize;
         if idx < ROOT_ITEMS.len() { idx } else { usize::MAX }
     } else {
@@ -410,6 +427,7 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             close();
         } else if x < 96.0 && page > PAGE_ROOT {
             stop_typing();
+            connections::leave();
             PAGE.store(parent_page(page), Ordering::Release);
         }
         return (true, false);
@@ -424,6 +442,8 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             }
             (true, false)
         }
+        ROUTES | KEYS | FORM | LOCAL | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
+        LIVE => click_your_ai(x, ry + 174.0, st),
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
         PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
         PAGE_MODELS => click_models(x, ry, st),
@@ -470,17 +490,8 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             let by = y - (PANEL_TOP + 62.0);
             if by >= 0.0 && by < 160.0 {
                 let idx = (by / 40.0) as usize;
-                let chosen = match idx {
-                    0 => Some(ProviderKind::OpenCode),
-                    1 => Some(ProviderKind::Codex),
-                    2 => Some(ProviderKind::GeminiByok),
-                    3 => Some(ProviderKind::OpenAiByok),
-                    _ => None,
-                };
-                if let Some(kind) = chosen {
-                    set_provider(st, kind);
-                    PAGE.store(PAGE_WELCOME_3, Ordering::Release);
-                }
+                SETUP.store(true, Ordering::Release);
+                connections::route(idx, st);
             } else if y >= PANEL_TOP + 230.0 {
                 PAGE.store(PAGE_WELCOME_3, Ordering::Release);
             }
@@ -535,17 +546,23 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     // Row 0 (0..44): Active provider -> Switch AI
     if (0.0..44.0).contains(&ry) {
         SWITCH_PAGE_IDX.store(0, Ordering::Release);
-        PAGE.store(PAGE_SWITCH_AI, Ordering::Release);
+        PAGE.store(ROUTES, Ordering::Release);
         return (true, false);
     }
     // Row 1 (44..88): Active model -> Live model picker
     if (44.0..88.0).contains(&ry) {
         MODEL_PAGE_IDX.store(0, Ordering::Release);
-        PAGE.store(PAGE_MODELS, Ordering::Release);
+        let cfg = st.shared.config.read();
+        let custom = cfg.provider == ProviderKind::OpenAiByok && !cfg.api().openai_base_url.is_empty();
+        PAGE.store(if custom { ROUTES } else { PAGE_MODELS }, Ordering::Release);
         return (true, false);
     }
     // Row 2 (88..134): Speed pills (Fast | Balanced | Thorough)
-    if (88.0..134.0).contains(&ry) {
+    if (88.0..132.0).contains(&ry) {
+        PAGE.store(LIVE, Ordering::Release);
+        return (true, false);
+    }
+    if (132.0..174.0).contains(&ry) {
         let mut cfg = st.shared.config.write();
         let third = PANEL_W / 3.0;
         if x < third {
@@ -571,12 +588,13 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
         let _ = cfg.save();
         return (true, false);
     }
-    // Row 3 (134..174): Paste / Save API key via Windows Credential Manager | Forget
-    if (134.0..174.0).contains(&ry) {
-        if x < PANEL_W * 0.62 {
-            paste_and_save_key(st);
-        } else {
-            forget_key(st);
+    if PAGE.load(Ordering::Acquire) == PAGE_YOUR_AI {
+        if ry < 218.0 {
+            if x >= PANEL_W * 0.65 && st.shared.config.read().provider.is_byok() {
+                forget_key(st);
+            } else {
+                PAGE.store(KEYS, Ordering::Release);
+            }
         }
         return (true, false);
     }
@@ -616,50 +634,14 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     (true, false)
 }
 
-fn paste_and_save_key(st: &NotchWindowState) {
-    let Ok(mut cb) = arboard::Clipboard::new() else {
-        toast("Clipboard unavailable");
-        return;
-    };
-    let Ok(raw) = cb.get_text() else {
-        toast("Copy an API key first");
-        return;
-    };
-    let secret = raw.trim().to_string();
-    if secret.len() < 8 {
-        toast("Clipboard doesn't look like a key");
-        return;
-    }
-    let mut cfg = st.shared.config.write();
-    if !matches!(
-        cfg.provider,
-        ProviderKind::GeminiByok | ProviderKind::OpenAiByok | ProviderKind::AnthropicByok
-    ) {
-        cfg.provider = ProviderKind::GeminiByok;
-    }
-    match cfg.provider {
-        ProviderKind::GeminiByok => cfg.byok.gemini_api_key = secret,
-        ProviderKind::OpenAiByok => cfg.byok.openai_api_key = secret,
-        ProviderKind::AnthropicByok => cfg.byok.anthropic_api_key = secret,
-        _ => {}
-    }
-    match crate::vault::save(&cfg) {
-        Ok(()) => {
-            let _ = cfg.save();
-            toast("Key saved in Windows Vault");
-        }
-        Err(e) => toast(format!("Vault error: {e}")),
-    }
-}
-
 fn forget_key(st: &NotchWindowState) {
     let mut cfg = st.shared.config.write();
     match crate::vault::forget(&cfg) {
         Ok(()) => {
             match cfg.provider {
-                ProviderKind::GeminiByok => cfg.byok.gemini_api_key.clear(),
-                ProviderKind::OpenAiByok => cfg.byok.openai_api_key.clear(),
-                ProviderKind::AnthropicByok => cfg.byok.anthropic_api_key.clear(),
+                ProviderKind::GeminiByok => cfg.api_mut().gemini_api_key.clear(),
+                ProviderKind::OpenAiByok => cfg.api_mut().openai_api_key.clear(),
+                ProviderKind::AnthropicByok => cfg.api_mut().anthropic_api_key.clear(),
                 _ => {}
             }
             toast("Saved key removed");
@@ -686,8 +668,12 @@ fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     }
     let idx = cur_page * PAGE_SIZE + (ry / ROW_H) as usize;
     if let Some((kind, _, _)) = list.get(idx) {
+        if !list[idx].1.as_ref().is_some_and(|p| p.installed && p.signed_in != Some(false) && p.needs_update().is_none()) {
+            toast("Install or sign in, then refresh");
+            return (true, false);
+        }
         set_provider(st, kind.clone());
-        PAGE.store(PAGE_YOUR_AI, Ordering::Release);
+        PAGE.store(connected_page(), Ordering::Release);
     }
     (true, false)
 }
@@ -1044,10 +1030,11 @@ fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
             toast("Bar snapped back to top-center");
         }
         4 => {
-            let _ = std::fs::remove_file(welcome_marker());
+            SETUP.store(false, Ordering::Release);
             PAGE.store(PAGE_WELCOME_1, Ordering::Release);
         }
-        5 => {
+        5 => PAGE.store(UPDATES, Ordering::Release),
+        6 => {
             st.shared.quit.store(true, Ordering::SeqCst);
         }
         _ => {}
@@ -1078,7 +1065,9 @@ fn aec_label(raw_bypass: bool) -> &'static str {
 fn panel_height(page: usize) -> f32 {
     match page {
         PAGE_ROOT => HEADER_H + ROW_H * ROOT_ITEMS.len() as f32 + 28.0,
-        PAGE_YOUR_AI => HEADER_H + 282.0,
+        PAGE_YOUR_AI => HEADER_H + 236.0,
+        ROUTES | KEYS | FORM | LOCAL | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
+        LIVE => HEADER_H + 118.0,
         PAGE_SWITCH_AI | PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
         PAGE_VOICE => HEADER_H + 362.0,
         PAGE_MORE_MODELS => HEADER_H + ROW_H * 5.0 + 14.0,
@@ -1089,7 +1078,7 @@ fn panel_height(page: usize) -> f32 {
             let count = crate::workflows::list_workflows().len().min(4);
             HEADER_H + 58.0 + (count.max(1) as f32) * 42.0 + 16.0
         }
-        PAGE_MORE => HEADER_H + ROW_H * 6.0 + 18.0,
+        PAGE_MORE => HEADER_H + ROW_H * 7.0 + 18.0,
         PAGE_COMMANDS => HEADER_H + 240.0,
         PAGE_INSTRUCTIONS => HEADER_H + 160.0,
         PAGE_WELCOME_1 | PAGE_WELCOME_2 | PAGE_WELCOME_3 => 272.0,
@@ -1132,9 +1121,15 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
 
     // Header
     let title = match page {
+        ROUTES => "‹  Change AI",
+        FORM => "‹  Connection",
+        KEYS => "‹  API key",
+        LOCAL => "‹  On this PC",
+        LIVE => "‹  Live mode",
+        UPDATES => "‹  Updates",
         PAGE_ROOT => "Settings",
         PAGE_YOUR_AI => "‹  Your AI",
-        PAGE_SWITCH_AI => "‹  Switch AI",
+        PAGE_SWITCH_AI => "‹  Connected apps",
         PAGE_MODELS => "‹  Choose model",
         PAGE_VOICE => "‹  Voice and language",
         PAGE_MORE_MODELS => "‹  More language packs",
@@ -1190,12 +1185,23 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
             draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
         }
+        ROUTES | KEYS | FORM | LOCAL | UPDATES => {
+            for (i, (label, hint)) in connections::items(page).iter().enumerate() {
+                let y = body_y + i as f32 * ROW_H;
+                if hover == i || (page == FORM && TYPING_MODE.load(Ordering::Acquire) as usize == i + 3) {
+                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (40, 78, 136, 210));
+                }
+                draw_lbl(&mut canvas, label, PAD_X, y + 17., 13., true, (240, 246, 255));
+                draw_lbl(&mut canvas, hint, PAD_X, y + 34., 11.6, false, (176, 207, 244));
+            }
+            draw_lbl(&mut canvas, &connections::note(page), PAD_X, height - 14., 11.5, false, (130, 214, 251));
+        }
         PAGE_YOUR_AI => {
             let api = cfg.account(&ProviderKind::GeminiByok).map_or(&cfg.byok, |a| &a.api);
             let st_opt = provider_status(&cfg.provider);
             let (note, note_rgb) = provider_note(&cfg.provider, st_opt.as_ref(), cfg);
             // Row 0: Active provider
-            draw_lbl(&mut canvas, cfg.provider.display_name(), PAD_X, body_y + 18.0, 12.6, true, (238, 245, 255));
+            draw_lbl(&mut canvas, cfg.account(&cfg.provider).map_or(cfg.provider.display_name(), |a| a.name.as_str()), PAD_X, body_y + 18.0, 12.6, true, (238, 245, 255));
             draw_lbl(&mut canvas, &note, PAD_X, body_y + 33.0, 10.0, false, note_rgb);
             draw_lbl(&mut canvas, "Switch ›", width - 66.0, body_y + 24.0, 11.2, true, (125, 190, 255));
 
@@ -1215,30 +1221,28 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let is_fast = cfg.realtime_mode || cfg.reasoning_effort == ReasoningEffort::None;
             let is_thorough = !is_fast && matches!(cfg.reasoning_effort, ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh);
             let is_bal = !is_fast && !is_thorough;
-            let sy = PANEL_TOP + body_y + 96.0;
+            draw_lbl(&mut canvas, "Live mode", PAD_X, body_y + 105., 13., true, (238,245,255));
+            draw_lbl(&mut canvas, if crate::gemini_live::active() { "On · Google" } else { "Off · Gemini audio" }, PAD_X, body_y + 122., 12., false, (158,192,232));
+            draw_lbl(&mut canvas, "›", width - 26., body_y + 114., 16., true, (150,184,228));
+            let sy = PANEL_TOP + body_y + 138.0;
             let tw = (width - PAD_X * 2.0 - 12.0) / 3.0;
             for (idx, (lbl, active)) in [("Fast", is_fast), ("Balanced", is_bal), ("Thorough", is_thorough)].iter().enumerate() {
                 let sx = PAD_X + idx as f32 * (tw + 6.0);
                 paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
                 let tx = sx + if idx == 0 { 26.0 } else if idx == 1 { 16.0 } else { 14.0 };
-                draw_lbl(&mut canvas, lbl, tx, body_y + 115.0, 10.6, *active, (242, 248, 255));
+                draw_lbl(&mut canvas, lbl, tx, body_y + 157.0, 10.6, *active, (242, 248, 255));
             }
 
-            // Row 3: Key buttons (Windows Credential Manager)
-            let has_key = match cfg.provider {
-                ProviderKind::GeminiByok => !api.gemini_api_key.is_empty(),
-                ProviderKind::OpenAiByok => !cfg.byok.openai_api_key.is_empty(),
-                ProviderKind::AnthropicByok => !cfg.byok.anthropic_api_key.is_empty(),
-                _ => false,
-            };
-            let ky = PANEL_TOP + body_y + 138.0;
-            let kw = (width - PAD_X * 2.0) * 0.60 - 4.0;
-            paint_pill(&mut canvas, tr, PAD_X, ky, kw, 30.0, (44, 96, 178, 230));
-            draw_lbl(&mut canvas, if has_key { "Replace key → Vault" } else { "Paste key → Vault" }, PAD_X + 12.0, body_y + 157.0, 10.6, true, (240, 247, 255));
-            let fx = PAD_X + (width - PAD_X * 2.0) * 0.60 + 4.0;
-            paint_pill(&mut canvas, tr, fx, ky, (width - PAD_X * 2.0) * 0.40 - 4.0, 30.0, (34, 52, 82, 235));
-            draw_lbl(&mut canvas, "Forget key", fx + 14.0, body_y + 157.0, 10.6, false, (210, 222, 242));
-
+            draw_lbl(&mut canvas, "Manage API keys", PAD_X, body_y + 200., 12., true, (150,205,255));
+            if cfg.provider.is_byok() {
+                draw_lbl(&mut canvas, "Forget key", width - 98., body_y + 200., 12., false, (255,178,164));
+            }
+            if let Some(message) = current_toast() {
+                draw_lbl(&mut canvas, &message, PAD_X, body_y + 226., 11., false, (185,218,252));
+            }
+        }
+        LIVE => {
+            let body_y = body_y - 174.0;
             // Row 4: Live model pills
             let is_g4 = cfg.live_model != "gemini-3.8-live";
             let ly = PANEL_TOP + body_y + 178.0;
@@ -1514,11 +1518,12 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("Slower mouse", if slow { "On — easy to follow" } else { "Off — faster pointer" }),
                 ("Reset bar position", "Snap back to top-center"),
                 ("Run welcome setup again", "Re-open onboarding cards"),
+                ("Updates", "GlideForth · 0.6.0 preview"),
                 ("Quit GlideForth", "Exit tray & floating bar"),
             ];
             for (i, (label, sub)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
-                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.4, true, if i == 5 { (255, 168, 168) } else { (238, 245, 255) });
+                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.4, true, if i == 6 { (255, 168, 168) } else { (238, 245, 255) });
                 draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.0, false, (162, 190, 224));
             }
         }
@@ -1642,12 +1647,7 @@ fn paint_welcome(
         PAGE_WELCOME_2 => {
             txt(c, "Choose your AI", 18.0, 28.0, 18.0, true, (244, 248, 255));
             txt(c, "You can switch anytime from Settings.", 18.0, 48.0, 10.6, false, (176, 204, 238));
-            let cards = [
-                ("OpenCode", "Uses your CLI login"),
-                ("ChatGPT (Codex)", "Uses your ChatGPT plan"),
-                ("Google Gemini API", "Save key in Windows Vault"),
-                ("OpenAI API", "Save key in Windows Vault"),
-            ];
+            let cards = connections::OPTIONS;
             for (i, (t, s)) in cards.iter().enumerate() {
                 let y = PANEL_TOP + 62.0 + i as f32 * 40.0;
                 paint_pill(c, tr, 18.0, y, width - 36.0, 34.0, (28, 48, 84, 235));
@@ -1690,6 +1690,12 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
     let shots = [
         ("settings", PAGE_ROOT),
         ("your-ai", PAGE_YOUR_AI),
+        ("connections", ROUTES),
+        ("api-keys", KEYS),
+        ("server", FORM),
+        ("local", LOCAL),
+        ("live", LIVE),
+        ("updates", UPDATES),
         ("switch-ai", PAGE_SWITCH_AI),
         ("models", PAGE_MODELS),
         ("voice", PAGE_VOICE),
