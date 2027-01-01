@@ -489,6 +489,9 @@ pub fn launch_with_catalog_state(
             Some(("open_app", json!({"app": app_key})))
         }
         _ => {
+            if let Some(app_key) = known_desktop_app(name) {
+                return Some(("open_app", json!({"app": app_key})));
+            }
             // Direct bare domain like "excalidraw.com", "krea.ai", "rust-lang.org"
             if !name.contains(char::is_whitespace)
                 && [".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv", ".so"]
