@@ -49,7 +49,7 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(
     name = "glide-native",
-    version = "0.6.0-preview",
+    version = env!("GLIDE_VERSION"),
     about = "GlideForth: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {

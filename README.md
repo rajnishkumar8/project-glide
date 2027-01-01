@@ -37,6 +37,8 @@ No Rust installation is required.
 3. Run `Get-FileHash .\GlideForth-Setup.exe -Algorithm SHA256` in PowerShell and compare the result with `SHA256SUMS`.
 4. Run the installer. Drag the left emblem to position the bar. Double-click the emblem to reset it.
 
+After installing, open **Settings → More → Updates**. The number after preview should match the GitHub Actions run number. Older installers could report success while leaving the previous executable installed. Close GlideForth and run the latest setup over the existing installation to correct that.
+
 **Windows SmartScreen** may show “Windows protected your PC” because previews are unsigned. Only if you trust the GitHub Actions build and the checksum matches, choose **More info → Run anyway**. We plan to sign releases with a Windows code-signing certificate through SignPath Foundation or a commercial provider. Signing identifies the publisher and helps build reputation, but warnings may still appear.
 
 ## Speed Modes

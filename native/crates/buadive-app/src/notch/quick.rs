@@ -1591,7 +1591,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 draw_lbl(&mut canvas, &summary, PAD_X, y + 34.0, 12.0, false, (162, 190, 224));
                 draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (150, 184, 228));
             }
-            let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
+            let foot = current_toast().unwrap_or_else(|| concat!("GlideForth · v",env!("GLIDE_VERSION")).into());
             draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
         }
         LOCAL | ALL_MODELS | INSTALLED_MODELS => catalog::paint(&mut canvas,scale,page,cfg)?,
@@ -1985,7 +1985,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("Slower mouse", if slow { "On — easy to follow" } else { "Off — faster pointer" }),
                 ("Reset bar position", "Snap back to top-center"),
                 ("Run welcome setup again", "Re-open onboarding cards"),
-                ("Updates", "GlideForth · 0.6.0 preview"),
+                ("Updates", concat!("GlideForth · ",env!("GLIDE_VERSION"))),
                 ("Quit GlideForth", "Exit tray & floating bar"),
                 ("Desktop behavior", "Taskbar, login and position"),
             ];

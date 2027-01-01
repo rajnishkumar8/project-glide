@@ -479,7 +479,7 @@ pub(super) fn items(page: usize) -> Vec<(String,String)> {
                 rows.push(("Install Ollama".into(),"Use Windows Package Manager".into()));
             }
         }
-        UPDATES => rows.push(("Check for updates".into(), "GlideForth · 0.6.0 preview · manual installation".into())),
+        UPDATES => rows.push(("Check for updates".into(), concat!("Installed · ",env!("GLIDE_VERSION")).into())),
         _ => {}
     }
     rows
