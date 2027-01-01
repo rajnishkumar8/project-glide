@@ -1489,6 +1489,9 @@ pub fn probe_microphone(duration_ms: u64) -> Result<String> {
 pub fn probe_selected_microphone(name: Option<&str>, duration_ms: u64) -> Result<String> {
     let cfg = buadive_core::VoiceConfig::default();
     let device = select_input_device(name)?;
+    if let Some(expected) = name.filter(|v| !v.trim().is_empty()) {
+        anyhow::ensure!(device.name().ok().as_deref() == Some(expected), "Selected microphone disconnected");
+    }
     let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
     let (stream_cfg, sample_fmt) = open_default_input_config(&device)?;
     let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(256);

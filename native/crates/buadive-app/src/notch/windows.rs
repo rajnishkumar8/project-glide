@@ -410,6 +410,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     Ok(())
 }
 
+static HIGH_SURROGATE: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static REDUCED: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn reduce_motion() -> bool { REDUCED.load(Ordering::Acquire) }
@@ -942,7 +943,17 @@ unsafe extern "system" fn notch_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CHAR => {
-            if let Some(ch) = char::from_u32(wparam.0 as u32) {
+            // Windows delivers supplementary characters as two UTF-16 messages.
+            let unit = wparam.0 as u16;
+            if (0xD800..=0xDBFF).contains(&unit) {
+                HIGH_SURROGATE.store(unit,Ordering::Release);
+                return LRESULT(0);
+            }
+            let high = HIGH_SURROGATE.swap(0,Ordering::AcqRel);
+            let ch = if high != 0 && (0xDC00..=0xDFFF).contains(&unit) {
+                char::decode_utf16([high,unit]).next().and_then(|v| v.ok())
+            } else { char::from_u32(wparam.0 as u32) };
+            if let Some(ch) = ch {
                 if quick::handle_char(ch) {
                     render_and_present(hwnd);
                     return LRESULT(0);
@@ -962,6 +973,7 @@ unsafe extern "system" fn notch_wnd_proc(
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_KILLFOCUS => {
+            HIGH_SURROGATE.store(0,Ordering::Release);
             if quick::is_typing() {
                 quick::stop_typing();
                 set_typing_focus(hwnd, false);

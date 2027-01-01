@@ -43,10 +43,15 @@ const RECORD: usize = 25;
 const PACKAGE: usize = 26;
 const REMOVE: usize = 27;
 const FORGET: usize = 28;
+const PAUSE_APPROVALS: usize = 33;
+const SUMMARY: usize = 43;
+static PRACTICED: AtomicBool = AtomicBool::new(false);
 static FLOW_NAME: Mutex<String> = Mutex::new(String::new());
 static REVIEW_FLOW: Mutex<Option<(crate::workflows::SavedWorkflow, Vec<String>)>> = Mutex::new(None);
 static REVIEW_INDEX: AtomicUsize = AtomicUsize::new(0);
 static DEVICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MIC_TEST: AtomicBool = AtomicBool::new(false);
+static MIC_SCAN: AtomicBool = AtomicBool::new(false);
 static MIC_STATUS: Mutex<String> = Mutex::new(String::new());
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 
@@ -211,9 +216,9 @@ fn provider_note(kind: &ProviderKind, st: Option<&ProviderStatus>, cfg: &AppConf
         Some(p) if p.installed && p.signed_in == Some(true) => {
             let count = p.models.len();
             let msg = if count > 0 {
-                format!("Ready · {count} models")
+                format!("Signed in · {count} models")
             } else {
-                "Ready · signed in".into()
+                "Signed in · Usage not checked".into()
             };
             (msg, (120, 232, 185))
         }
@@ -230,6 +235,7 @@ fn provider_note(kind: &ProviderKind, st: Option<&ProviderStatus>, cfg: &AppConf
             (msg, (132, 206, 250))
         }
         _ if PROBING.load(Ordering::Acquire) => ("Scanning…".into(), (158, 184, 220)),
+        None => ("Not checked yet".into(), (175,199,228)),
         _ => ("Not installed on this PC".into(), (138, 158, 188)),
     }
 }
@@ -261,6 +267,18 @@ struct Selection {
     undo: Vec<(String,usize,usize)>,
 }
 static SELECTION: std::sync::LazyLock<Mutex<Selection>> = std::sync::LazyLock::new(Default::default);
+
+static NOTES_SELECTION: std::sync::LazyLock<Mutex<Selection>> = std::sync::LazyLock::new(Default::default);
+
+fn selection(mode:u8) -> &'static Mutex<Selection> {
+    if mode == 2 { &NOTES_SELECTION } else { &SELECTION }
+}
+
+fn reset_instructions(text:String) {
+    let pos = text.len();
+    *INPUT_TEXT.lock() = text;
+    *NOTES_SELECTION.lock() = Selection { caret:pos, anchor:pos, undo:Vec::new() };
+}
 
 impl Selection {
     fn range(&self) -> std::ops::Range<usize> {
@@ -379,13 +397,14 @@ fn finish_welcome() {
         let _ = std::fs::create_dir_all(parent);
     }
     let _ = std::fs::write(&marker, b"1");
-    PAGE.store(PAGE_CLOSED, Ordering::Release);
-    toast("Ready! Click 'Ask GlideForth…' or tap the mic.");
+    PRACTICED.store(false,Ordering::Release);
+    close();
 }
 
 fn parent_page(page: usize) -> usize {
     match page {
         FORGET | ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
+        PAUSE_APPROVALS => PAGE_ASK_BEFORE,
         REMOVE => PACKAGE,
         PACKAGE | RUNTIME => connections::catalog_parent(),
         CONSENT => PACKAGE,
@@ -398,6 +417,7 @@ fn parent_page(page: usize) -> usize {
         REVIEW | RECORD => PAGE_WORKFLOWS,
         PAGE_COMMANDS | PAGE_INSTRUCTIONS => PAGE_MORE,
         PAGE_WELCOME_2 => PAGE_WELCOME_1,
+        SUMMARY => PAGE_WELCOME_3,
         PAGE_WELCOME_3 => PAGE_WELCOME_2,
         PAGE_ROOT | PAGE_WELCOME_1 | PAGE_CLOSED => PAGE_CLOSED,
         _ => PAGE_ROOT,
@@ -409,13 +429,13 @@ fn parent_page(page: usize) -> usize {
 pub(super) fn handle_char(ch: char) -> bool {
     let mode = TYPING_MODE.load(Ordering::Acquire);
     if CAPTURING.load(Ordering::Acquire) { return true; }
-    if mode == 0 || ch.is_control() {
+    if mode == 0 || (ch.is_control() && !(mode == 2 && ch == '\n')) {
         return false;
     }
     let mut buf = editor(mode).lock();
     let max_len = if mode >= 3 { 1024 } else if mode == 2 { 320 } else { 240 };
-    if mode == 1 {
-        let mut selection = SELECTION.lock();
+    if matches!(mode,1|2) {
+        let mut selection = selection(mode).lock();
         if buf.chars().count() < max_len || !selection.range().is_empty() {
             selection.replace(&mut buf, &ch.to_string());
         }
@@ -457,7 +477,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
         return (true, true);
     }
     if mode == 2 && vk == 0x0D {
-        if INPUT_TEXT.lock().len() < 320 { INPUT_TEXT.lock().push('\n'); }
+        handle_char('\n');
         return (true, false);
     }
     if mode >= 3 && matches!(vk, 0x0D | 0x1B) {
@@ -473,10 +493,10 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     if mode == 0 {
         return (false, false);
     }
-    if mode == 1 {
+    if matches!(mode,1|2) {
         let down = |key| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) < 0 };
-        let mut draft = PROMPT.lock();
-        if SELECTION.lock().key(&mut draft, vk, down(0x11), down(0x10)) {
+        let mut draft = editor(mode).lock();
+        if selection(mode).lock().key(&mut draft, vk, down(0x11), down(0x10)) {
             return (true, false);
         }
     }
@@ -491,7 +511,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
             // Escape
             stop_typing();
             if mode == 1 { return (true, true); }
-            if mode == 2 { *INPUT_TEXT.lock() = st.shared.config.read().custom_instructions.clone(); } else { editor(mode).lock().clear(); }
+            if mode == 2 { reset_instructions(st.shared.config.read().custom_instructions.clone()); } else { editor(mode).lock().clear(); }
             (true, true)
         }
         0x08 => {
@@ -610,6 +630,14 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => preference_click(page, (ry / ROW_H) as usize, st),
         SPEECH => click_voice(x, ry, st),
         PAGE_MORE_MODELS => click_more_models(ry, st),
+        PAUSE_APPROVALS => {
+            if (100.0..140.0).contains(&ry) && (14.0..346.).contains(&x) {
+                save_approval(st,false,true);
+            } else if (148.0..188.0).contains(&ry) {
+                PAGE.store(PAGE_ASK_BEFORE, Ordering::Release);
+            }
+            (true,false)
+        }
         PAGE_ASK_BEFORE => click_ask_before(ry, st),
         PAGE_ACCESS => click_access(ry, st),
         PAGE_SHORTCUT => click_shortcut(ry, st),
@@ -617,11 +645,16 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         PAGE_MORE => click_more(ry, st),
         PAGE_COMMANDS => (true, false),
         PAGE_INSTRUCTIONS => {
-            if ry >= 12.0 && ry <= 104.0 {
+            if (8.0..191.).contains(&ry) {
                 TYPING_MODE.store(2, Ordering::Release);
                 return (true, true);
             }
-            if (110.0..144.0).contains(&ry) && (PAD_X..PANEL_W-PAD_X).contains(&x) {
+            if (224.0..264.).contains(&ry) && (14.0..143.).contains(&x) {
+                stop_typing();
+                PAGE.store(PAGE_MORE,Ordering::Release);
+                return (true,false);
+            }
+            if (224.0..264.).contains(&ry) && (153.0..346.).contains(&x) {
                 let text = INPUT_TEXT.lock().clone();
                 stop_typing();
                 let mut cfg = st.shared.config.write();
@@ -639,7 +672,8 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         }
         PAGE_WELCOME_1 => {
             // Primary "Get started" CTA at bottom of welcome card
-            if y >= PANEL_TOP + 220.0 {
+            if (PANEL_TOP+222.0..PANEL_TOP+258.0).contains(&y) && (18.0..342.0).contains(&x) {
+                refresh_providers(st);
                 PAGE.store(PAGE_WELCOME_2, Ordering::Release);
             } else if y < PANEL_TOP + 34.0 && x >= PANEL_W - 40.0 {
                 finish_welcome();
@@ -652,12 +686,13 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
                 return (true, false);
             }
             let by = y - (PANEL_TOP + 62.0);
-            if by >= 0.0 && by < 160.0 {
-                let idx = (by / 40.0) as usize;
+            if (0.0..192.).contains(&by) && by % 48.0 < 44. && (18.0..342.0).contains(&x) {
+                let idx = (by / 48.0) as usize;
                 SETUP.store(true, Ordering::Release);
                 connections::route(idx, st);
-            } else if y >= PANEL_TOP + 230.0 {
-                PAGE.store(PAGE_WELCOME_3, Ordering::Release);
+            } else if (PANEL_TOP+261.0..PANEL_TOP+301.).contains(&y) {
+                if x < 110. { PAGE.store(PAGE_WELCOME_1,Ordering::Release); }
+                if x > 210. { PAGE.store(PAGE_WELCOME_3, Ordering::Release); }
             }
             (true, false)
         }
@@ -666,25 +701,29 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
                 finish_welcome();
                 return (true, false);
             }
-            if y >= PANEL_TOP + 224.0 {
-                finish_welcome();
+            if (PANEL_TOP+226.0..PANEL_TOP+266.).contains(&y) {
+                if x < 100. { PAGE.store(PAGE_WELCOME_2,Ordering::Release); }
+                else if x >= 110. { PAGE.store(SUMMARY,Ordering::Release); }
                 return (true, false);
             }
             let by = y - (PANEL_TOP + 64.0);
-            if by >= 0.0 && by < 152.0 {
+            if (0.0..152.).contains(&by) && by % 38.0 < 33. && (18.0..342.0).contains(&x) {
                 let idx = (by / 38.0) as usize;
-                let model = match idx {
-                    0 => Some(SpeechModel::ParakeetTdt),
-                    1 => Some(SpeechModel::WhisperUrdu),
-                    2 => Some(SpeechModel::WhisperLargeV3Turbo),
-                    3 => Some(SpeechModel::WhisperMedium),
-                    _ => None,
-                };
-                if let Some(m) = model {
-                    select_or_install_model(st, m);
-                }
+                if let Some(&model) = SpeechModel::PRIMARY.get(idx) { select_or_install_model(st,model); }
             }
-            (true, false)
+            (true,false)
+        }
+        SUMMARY => {
+            let top = y - PANEL_TOP;
+            if top < 36. && x > PANEL_W-40. { finish_welcome(); }
+            else if (196.0..238.).contains(&top) && (18.0..342.).contains(&x) {
+                let passed = buadive_core::app_command::parse("Show the GlideForth bar").is_some();
+                PRACTICED.store(passed,Ordering::Release);
+            } else if (254.0..294.).contains(&top) {
+                if x < 100. { PAGE.store(PAGE_WELCOME_3,Ordering::Release); }
+                else if x >= 110. { finish_welcome(); }
+            }
+            (true,false)
         }
         _ => (true, false),
     }
@@ -1120,28 +1159,24 @@ fn select_or_install_model(st: &NotchWindowState, model: SpeechModel) {
     });
 }
 
-fn click_ask_before(ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    let idx = (ry / 54.0) as usize;
+fn save_approval(st: &NotchWindowState, enabled:bool, risky_only:bool) {
     let mut cfg = st.shared.config.write();
-    match idx {
-        0 => {
-            cfg.confirm_dialog_enabled = true;
-            cfg.confirm_risky_only = true;
-            toast("Asking only when it matters");
-        }
-        1 => {
-            cfg.confirm_dialog_enabled = true;
-            cfg.confirm_risky_only = false;
-            toast("Asking before every step");
-        }
-        2 => {
-            cfg.confirm_dialog_enabled = false;
-            toast("Acting without asking");
-        }
+    let mut next = cfg.clone();
+    next.confirm_dialog_enabled = enabled;
+    next.confirm_risky_only = risky_only;
+    if next.save().is_err() { return toast("Could not save approval preferences"); }
+    *cfg = next;
+    PAGE.store(PAGE_ASK_BEFORE, Ordering::Release);
+}
+
+fn click_ask_before(ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    match (ry / 54.) as usize {
+        0 => save_approval(st,true,true),
+        1 => save_approval(st,true,false),
+        2 => PAGE.store(PAUSE_APPROVALS, Ordering::Release),
         _ => {}
     }
-    let _ = cfg.save();
-    (true, false)
+    (true,false)
 }
 
 fn save_shortcut(st: &NotchWindowState, hotkey: &str) {
@@ -1185,11 +1220,18 @@ fn preferences(page: usize, cfg: Option<&AppConfig>) -> Vec<(String, String)> {
     match page {
         MIC => {
             let mut rows = vec![
-                ("Test for 2 seconds".into(), "Audio stays on this computer".into()),
-                ("System default".into(), "Follow Windows input settings".into()),
+                ("Test for 2 seconds".into(), "Local audio test · no recording saved".into()),
+                ("System default".into(), if mic == "System default" { "Selected · Follow Windows settings" } else { "Follow Windows input settings" }.into()),
             ];
-            rows.extend(DEVICES.lock().iter().take(7).map(|name|
+            let devices = DEVICES.lock();
+            rows.extend(devices.iter().take(7).map(|name|
                 (name.clone(), if *name == mic { "Selected" } else { "Use microphone" }.into())));
+            let result = MIC_STATUS.lock().clone();
+            let state = if MIC_SCAN.load(Ordering::Acquire) { "Looking for inputs…".to_string() }
+                else if devices.is_empty() { "No input detected".into() }
+                else if mic != "System default" && !devices.contains(&mic) { "Selected device unavailable".into() }
+                else { format!("{} inputs detected",devices.len()) };
+            rows.push((state, if result.is_empty() { "Access untested · Run the audio test".into() } else { result }));
             rows
         }
         LANGUAGE => LANG_OPTIONS.iter().map(|(tag, label)|
@@ -1217,8 +1259,10 @@ fn preference_click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
     match (page,index) {
         (PAGE_VOICE,0) => {
             PAGE.store(MIC, Ordering::Release);
+            if MIC_SCAN.swap(true, Ordering::AcqRel) { return (true,false); }
             st.shared.runtime.spawn_blocking(|| {
                 *DEVICES.lock() = buadive_voice::list_input_devices();
+                MIC_SCAN.store(false, Ordering::Release);
                 wake();
             });
         }
@@ -1233,18 +1277,29 @@ fn preference_click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
         (PAGE_VOICE,5) => return click_access(0.,st),
         (MIC,0) => {
             let device = st.shared.config.read().voice.input_device.clone();
+            if MIC_TEST.swap(true, Ordering::AcqRel) { return (true,false); }
             *MIC_STATUS.lock() = "Speak now…".into();
             st.shared.runtime.spawn_blocking(move || {
-                *MIC_STATUS.lock() = match buadive_voice::capture::probe_selected_microphone(device.as_deref(),2000) {
-                    Ok(report) => format!("Peak level · {}", report.split("peak_rms=").nth(1)
-                        .and_then(|s| s.split_whitespace().next()).unwrap_or("unknown")),
-                    Err(_) => "Check device and microphone access".into(),
-                };
+                let result = buadive_voice::capture::probe_selected_microphone(device.as_deref(),2000);
+                *MIC_STATUS.lock() = match result {
+                    Ok(report) => {
+                        let peak = report.split("peak_rms=").nth(1).and_then(|s| s.split_whitespace().next())
+                            .and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.);
+                        if peak > 0.001 { "Access confirmed · Signal detected" } else { "Input opened · No signal detected" }
+                    }
+                    Err(_) => "Test failed · Check input and Windows access",
+                }.into();
+                MIC_TEST.store(false,Ordering::Release);
                 wake();
             });
         }
         (MIC,1..=8) => {
-            let name = if index == 1 { None } else { DEVICES.lock().get(index-2).cloned() };
+            if MIC_TEST.load(Ordering::Acquire) || MIC_SCAN.load(Ordering::Acquire) { return (true,false); }
+            let name = if index == 1 { None } else {
+                let Some(name) = DEVICES.lock().get(index-2).cloned() else { return (true,false) };
+                Some(name)
+            };
+            MIC_STATUS.lock().clear();
             let mut cfg = st.shared.config.write();
             cfg.voice.input_device = name.clone();
             let _ = cfg.save();
@@ -1339,7 +1394,7 @@ fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
     match idx {
         0 => PAGE.store(PAGE_COMMANDS, Ordering::Release),
         1 => {
-            *INPUT_TEXT.lock() = st.shared.config.read().custom_instructions.clone();
+            reset_instructions(st.shared.config.read().custom_instructions.clone());
             PAGE.store(PAGE_INSTRUCTIONS, Ordering::Release);
         }
         2 => {
@@ -1404,7 +1459,8 @@ fn panel_height(page: usize) -> f32 {
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => HEADER_H + preferences(page, None).len() as f32 * ROW_H + 28.0,
         SPEECH => HEADER_H + 362.0,
         PAGE_MORE_MODELS => HEADER_H + ROW_H * 5.0 + 14.0,
-        PAGE_ASK_BEFORE => HEADER_H + 54.0 * 3.0 + 20.0,
+        PAUSE_APPROVALS => HEADER_H + 206.,
+        PAGE_ASK_BEFORE => HEADER_H + 54.0 * 3.0 + 36.0,
         PAGE_ACCESS => HEADER_H + 272.0,
         PAGE_SHORTCUT => HEADER_H + 218.0,
         RECORD => HEADER_H + 155.,
@@ -1414,9 +1470,10 @@ fn panel_height(page: usize) -> f32 {
             HEADER_H + 58.0 + (count.max(1) as f32) * 42.0 + 16.0
         }
         PAGE_MORE => HEADER_H + ROW_H * 8.0 + 18.0,
-        PAGE_COMMANDS => HEADER_H + 240.0,
-        PAGE_INSTRUCTIONS => HEADER_H + 160.0,
-        PAGE_WELCOME_1 | PAGE_WELCOME_2 | PAGE_WELCOME_3 => 272.0,
+        PAGE_COMMANDS => HEADER_H + ROW_H * 6. + 20.,
+        PAGE_INSTRUCTIONS => HEADER_H + 280.,
+        PAGE_WELCOME_1 | PAGE_WELCOME_3 => 276.0,
+        PAGE_WELCOME_2 | SUMMARY => 308.,
         _ => 0.0,
     }
 }
@@ -1482,6 +1539,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         MIC => "‹  Microphone",
         DESKTOP => "‹  Desktop behavior",
         PAGE_MORE_MODELS => "‹  More language packs",
+        PAUSE_APPROVALS => "‹  Turn off approvals?",
         PAGE_ASK_BEFORE => "‹  Ask before",
         PAGE_ACCESS => "‹  Access and privacy",
         PAGE_SHORTCUT => "‹  Shortcuts",
@@ -1696,7 +1754,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 draw_lbl(&mut canvas, label, PAD_X, y+17., 13., true, (239,246,255));
                 draw_lbl(&mut canvas, value, PAD_X, y+34., 12., false, (177,205,235));
             }
-            let foot = if page == MIC { MIC_STATUS.lock().clone() } else { current_toast().unwrap_or_default() };
+            let foot = current_toast().unwrap_or_default();
             draw_lbl(&mut canvas, &foot, PAD_X, height-11., 11., false, (148,218,251));
         }
         SPEECH => {
@@ -1788,11 +1846,23 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 draw_lbl(&mut canvas, &badge, width - 54.0, y + 25.0, 10.0, true, (148, 192, 248));
             }
         }
+        PAUSE_APPROVALS => {
+            for (i,line) in ["GlideForth could send, delete or buy without",
+                "asking first. This setting stays off across",
+                "restarts until you turn it back on."].iter().enumerate() {
+                draw_lbl(&mut canvas,line,PAD_X,body_y+23.+21.*i as f32,13.5,false,(238,245,255));
+            }
+            for (i,label) in ["Turn off approvals","Keep current settings"].iter().enumerate() {
+                let y = body_y+100.+i as f32*48.;
+                paint_pill(&mut canvas,tr,14.,PANEL_TOP+y,332.,40.,if i==0 {(85,38,55,255)} else {(33,78,163,255)});
+                draw_lbl(&mut canvas,label,28.,y+25.,14.,true,(248,249,255));
+            }
+        }
         PAGE_ASK_BEFORE => {
             let opts = [
                 ("Only when it matters", "Suggested · sending, deleting, buying", cfg.confirm_dialog_enabled && cfg.confirm_risky_only),
                 ("Every click & keystroke", "Slower · you approve each step", cfg.confirm_dialog_enabled && !cfg.confirm_risky_only),
-                ("Never", "GlideForth acts without asking", !cfg.confirm_dialog_enabled),
+                ("Off", "Skip optional approvals across sessions", !cfg.confirm_dialog_enabled),
             ];
             for (i, (label, sub, sel)) in opts.iter().enumerate() {
                 let y = body_y + i as f32 * 54.0;
@@ -1926,36 +1996,51 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             }
         }
         PAGE_COMMANDS => {
-            let cmds = [
-                ("\"Open Notepad\"", "Any app"),
-                ("\"Scroll down\"", "Any page"),
-                ("\"Show me the File menu\"", "Highlights control"),
-                ("\"Actually, make it short\"", "Steers mid-task"),
-                ("\"Press Ctrl A\"", "Keyboard shortcut"),
-                ("\"Stop\"", "Instant cancel"),
-            ];
-            for (i, (say, desc)) in cmds.iter().enumerate() {
-                let y = body_y + 10.0 + i as f32 * 36.0;
-                draw_lbl(&mut canvas, say, PAD_X, y + 16.0, 11.6, true, (238, 245, 255));
-                draw_lbl(&mut canvas, desc, width - 118.0, y + 16.0, 10.0, false, (152, 192, 238));
+            for (i,(say,desc)) in [
+                ("Hide the GlideForth bar", "Local · Hide the floating controls"),
+                ("Show the GlideForth bar", "Local · Restore the bar"),
+                ("Stop listening", "Local · Turn off voice input"),
+                ("Open Notepad and write a summary", "AI · Open an app and create text"),
+                ("Actually, use bullet points", "AI · Change the task while it runs"),
+                ("Esc", "Keyboard · Stop the current task"),
+            ].iter().enumerate() {
+                let y = body_y + 6.0 + i as f32 * ROW_H;
+                draw_lbl(&mut canvas, say, PAD_X, y+17., 14., true, (238,245,255));
+                draw_lbl(&mut canvas, desc, PAD_X, y+35., 12.5, false, (186,210,245));
             }
         }
         PAGE_INSTRUCTIONS => {
-            let typing = TYPING_MODE.load(Ordering::Acquire) == 2;
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 12.0, width - PAD_X * 2.0, 88.0, (22, 38, 66, 245));
-            let val = if typing {
-                format!("{}|", INPUT_TEXT.lock())
-            } else if INPUT_TEXT.lock().is_empty() {
-                "Tap here to type preferences…".into()
-            } else {
-                INPUT_TEXT.lock().clone()
-            };
-            let lines = wrap_text_lines(&val, Some(regular), 12.0 * scale, (width - 52.) * scale, 4);
-            for (i, line) in lines.iter().enumerate() {
-                draw_lbl(&mut canvas, line, PAD_X + 10., body_y + 32. + i as f32 * 18., 12., false, (224,236,252));
+            let editing = TYPING_MODE.load(Ordering::Acquire)==2;
+            let mut text = INPUT_TEXT.lock().clone();
+            let count = text.chars().count();
+            if editing {
+                let range = NOTES_SELECTION.lock().range();
+                if range.is_empty() { text.insert(range.start,'│'); }
+                else { text.insert(range.end,'⟧'); text.insert(range.start,'⟦'); }
+            } else if text.is_empty() { text = "Add preferences for future tasks…".into(); }
+            paint_pill(&mut canvas,tr,14.,PANEL_TOP+body_y+8.,332.,183.,if editing {(26,52,90,255)} else {(20,39,68,255)});
+            let mut lines = vec![String::new()];
+            let mut line_width = 0.;
+            let mut caret_line = 0;
+            for ch in text.chars() {
+                let advance = char_advance(regular,ch,13.5*scale);
+                if ch=='\n' || line_width+advance > 304.*scale {
+                    lines.push(String::new());
+                    line_width = 0.;
+                }
+                if ch=='│' || ch=='⟦' { caret_line = lines.len()-1; }
+                if ch!='\n' { lines.last_mut()?.push(ch); line_width+=advance; }
             }
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 110.0, width - PAD_X * 2.0, 34.0, (40, 84, 245, 255));
-            draw_lbl(&mut canvas, "Save instructions", PAD_X + 16.0, body_y + 131.0, 12.0, true, (255, 255, 255));
+            let offset = if editing { caret_line.saturating_sub(7) } else { 0 };
+            for (i,line) in lines.iter().skip(offset).take(8).enumerate() {
+                draw_lbl(&mut canvas,line,26.,body_y+31.+i as f32*20.,13.5,false,(227,239,255));
+            }
+            let note = current_toast().filter(|s| s.starts_with("Save failed")).unwrap_or_else(|| format!("{count} / 320   ·   Enter for a new line"));
+            draw_lbl(&mut canvas,&note,16.,body_y+212.,12.5,false,(187,212,243));
+            for (x,w,label,rgb) in [(14.,129.,"Cancel",(32,56,88,255)),(153.,193.,"Save instructions",(38,88,219,255))] {
+                paint_pill(&mut canvas,tr,x,PANEL_TOP+body_y+224.,w,40.,rgb);
+                draw_lbl(&mut canvas,label,x+25.,body_y+249.,14.,true,(248,250,255));
+            }
         }
         _ => {}
     }
@@ -2041,15 +2126,40 @@ fn paint_welcome(
         }
         PAGE_WELCOME_2 => {
             txt(c, "Choose your AI", 18.0, 28.0, 18.0, true, (244, 248, 255));
-            txt(c, "You can switch anytime from Settings.", 18.0, 48.0, 10.6, false, (176, 204, 238));
-            let cards = connections::OPTIONS;
-            for (i, (t, s)) in cards.iter().enumerate() {
-                let y = PANEL_TOP + 62.0 + i as f32 * 40.0;
-                paint_pill(c, tr, 18.0, y, width - 36.0, 34.0, (28, 48, 84, 235));
-                txt(c, t, 28.0, 79.0 + i as f32 * 40.0, 11.6, true, (240, 246, 255));
-                txt(c, s, 28.0, 91.0 + i as f32 * 40.0, 9.4, false, (164, 194, 230));
+            txt(c, "You can switch anytime in Settings.", 18., 49., 12.5, false, (195,214,244));
+            let best = sorted_providers(cfg).into_iter().find(|(_,st,_)| st.as_ref()
+                .is_some_and(|p| p.installed && p.signed_in == Some(true) && p.needs_update().is_none()));
+            let available = best.map(|(kind,_,_)| format!("{} signed in · usage may apply",kind.display_name()));
+            for (i,(title,hint)) in connections::OPTIONS.iter().enumerate() {
+                let y = 62.+i as f32*48.;
+                let note = if i==0 { available.as_deref().unwrap_or(hint) } else { hint };
+                paint_pill(c,tr,18.,PANEL_TOP+y,width-36.,44.,if i==0 && available.is_some() { (32,73,130,255) } else { (26,47,81,255) });
+                txt(c,title,30.,y+18.,14.,true,(244,248,255));
+                txt(c,note,30.,y+35.,12.5,false,(191,215,248));
             }
-            txt(c, "Skip for now ›", width - 98.0, 248.0, 10.8, true, (148, 198, 255));
+            txt(c,"‹  Back",18.,286.,13.,true,(173,213,255));
+            txt(c,"Skip for now ›",232.,286.,13.,true,(173,213,255));
+        }
+        SUMMARY => {
+            txt(c,"Review your setup",18.,30.,19.,true,(248,250,255));
+            let state = provider_note(&cfg.provider,provider_status(&cfg.provider).as_ref(),cfg).0;
+            let speech = if INSTALLING.load(Ordering::Acquire) {
+                format!("Installing · {}%",INSTALL_PCT.load(Ordering::Acquire))
+            } else if !cfg.voice.enabled { "Voice disabled".into() }
+            else if crate::install::voice_runtime_ready(&cfg.voice) && std::path::Path::new(&cfg.voice.stt_model_path).is_file() {
+                SpeechModel::from_path(&cfg.voice.stt_model_path).label().to_string()
+            } else { "Voice needs setup".into() };
+            txt(c,&format!("AI   ·   {}",cfg.provider.display_name()),18.,62.,14.,true,(240,246,255));
+            txt(c,&state,18.,82.,12.5,false,(186,212,246));
+            txt(c,&speech,18.,112.,14.,true,(240,246,255));
+            txt(c,&format!("Language preference   ·   {}",cfg.voice.whisper_language),18.,132.,12.5,false,(186,212,246));
+            txt(c,"Press Esc to stop an active task.",18.,165.,13.5,true,(206,227,255));
+            paint_pill(c,tr,18.,PANEL_TOP+196.,324.,42.,(27,57,99,255));
+            let sample = if PRACTICED.load(Ordering::Acquire) { "Recognized locally · No AI request" } else { "Test locally · Show the GlideForth bar" };
+            txt(c,sample,28.,222.,13.,true,(185,227,255));
+            txt(c,"‹  Back",18.,279.,13.,true,(173,213,255));
+            paint_pill(c,tr,110.,PANEL_TOP+254.,232.,40.,(38,88,218,255));
+            txt(c,"Finish setup",176.,279.,14.,true,(255,255,255));
         }
         _ => {
             txt(c, "Choose your voice", 18.0, 28.0, 18.0, true, (244, 248, 255));
@@ -2059,21 +2169,24 @@ fn paint_welcome(
             } else {
                 "Whisper supports Hindi, Hinglish & 99 langs."
             };
-            txt(c, sub, 18.0, 48.0, 10.4, false, if handy { (126, 232, 186) } else { (176, 204, 238) });
+            let progress = format!("Installing voice · {}%",INSTALL_PCT.load(Ordering::Acquire));
+            let sub = if INSTALLING.load(Ordering::Acquire) { &progress } else { sub };
+            txt(c, sub, 18.0, 48.0, 12.5, false, if handy { (126, 232, 186) } else { (176, 204, 238) });
             for (i, &model) in SpeechModel::PRIMARY.iter().enumerate() {
                 let y = PANEL_TOP + 64.0 + i as f32 * 38.0;
                 let has = model.installed_path().is_some();
                 paint_pill(c, tr, 18.0, y, width - 36.0, 33.0, if has { (24, 92, 74, 235) } else { (28, 48, 84, 235) });
-                txt(c, model.label(), 28.0, 81.0 + i as f32 * 38.0, 11.2, true, (240, 246, 255));
+                txt(c, model.label(), 28.0, 85.0 + i as f32 * 38.0, 13.0, true, (240, 246, 255));
                 let badge = if has {
                     if crate::install::voice_runtime_ready(&cfg.voice) { "Ready" } else { "Reuse" }
                 } else {
                     "Download"
                 };
-                txt(c, badge, width - 78.0, 84.0 + i as f32 * 38.0, 9.6, true, if has { (130, 240, 192) } else { (150, 196, 250) });
+                txt(c, badge, width - 78.0, 85.0 + i as f32 * 38.0, 11.5, true, if has { (130, 240, 192) } else { (150, 196, 250) });
             }
-            paint_pill(c, tr, 18.0, PANEL_TOP + 226.0, width - 36.0, 34.0, (40, 84, 245, 255));
-            txt(c, "Finish setup", width * 0.5 - 38.0, 247.0, 12.2, true, (255, 255, 255));
+            txt(c,"‹  Back",18.,251.,13.,true,(173,213,255));
+            paint_pill(c, tr, 110.0, PANEL_TOP + 226.0, 232., 40.0, (40, 84, 245, 255));
+            txt(c, "Review setup", 172., 251., 14., true, (255, 255, 255));
         }
     }
     Some(())
@@ -2105,6 +2218,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("desktop", DESKTOP),
         ("more-models", PAGE_MORE_MODELS),
         ("ask-before", PAGE_ASK_BEFORE),
+        ("approvals-off", PAUSE_APPROVALS),
         ("access", PAGE_ACCESS),
         ("shortcut", PAGE_SHORTCUT),
         ("workflows", PAGE_WORKFLOWS),
@@ -2115,6 +2229,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("welcome-1", PAGE_WELCOME_1),
         ("welcome-2", PAGE_WELCOME_2),
         ("welcome-3", PAGE_WELCOME_3),
+        ("setup-summary", SUMMARY),
     ];
     // Deterministic fixtures, independent of the CI runner hardware.
     for (name, memory) in [("low-memory",Some((1400,0))), ("unknown-memory",None)] {

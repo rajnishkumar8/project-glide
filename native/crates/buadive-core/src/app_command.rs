@@ -53,7 +53,7 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
         &["mic", "mik", "mikrofon", "microphone", "micnya", "miknya", "mikrofonnya", "mic nya", "mode suara"], "");
 
     // Spellings the speech models really produce for "notch".
-    let notch: Vec<String> = ["notch", "noch", "nutch", "knotch"].iter()
+    let notch: Vec<String> = ["notch", "noch", "nutch", "knotch", "glideforth bar", "glide forth bar", "floating bar"].iter()
         .flat_map(|n| ["", "the ", "your ", "this ", "that "].map(|the| format!("{the}{n}"))).collect();
     let notch: Vec<&str> = notch.iter().map(String::as_str).collect();
     add(HideNotch, &["hide", "close", "dismiss", "remove", "get rid of", "put away", "turn off"], &notch, "");
@@ -190,6 +190,9 @@ mod tests {
     fn natural_variations_map_to_app_commands() {
         for (text, want) in [
             ("Stop listening.", vec![StopListening]),
+            ("Hide the GlideForth bar", vec![HideNotch]),
+            ("Show the GlideForth bar", vec![ShowNotch]),
+            ("Show the Glide Forth bar", vec![ShowNotch]),
             ("You can stop listening now.", vec![StopListening]),
             ("Don't listen any more.", vec![StopListening]),
             ("Turn the mic off, please", vec![StopListening]),
