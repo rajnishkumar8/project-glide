@@ -1466,9 +1466,25 @@ impl AgentHarness {
                     .or_else(|| {
                         input
                             .is_final
+                            .then(|| crate::local::global_mute(&input.text))
+                            .flatten()
+                            .map(|(tool, args)| crate::local::LocalLaunch {
+                                tool,
+                                args,
+                                has_trailing_clause: false,
+                            })
+                    })
+                    .or_else(|| {
+                        input
+                            .is_final
                             .then(|| crate::local::click_visible_button(&input.text, last_snap.as_ref()?))
                             .flatten()
                     });
+                // Standalone local commands (open/close/minimize/maximize/switch/volume/mute/scroll)
+                // require zero AI reasoning, so skip cloud readiness probes completely!
+                let offline_direct_only = direct
+                    .as_ref()
+                    .is_some_and(|d| !d.has_trailing_clause && !has_more && !live_board);
                 // Only classify an unresolved, complete request. Cache the hint over
                 // the one cold-readiness retry, never over a change of intent.
                 #[cfg(target_os = "linux")]
@@ -1499,6 +1515,7 @@ impl AgentHarness {
                 #[cfg(not(target_os = "linux"))]
                 let jev_route = false;
                 if !model_ready
+                    && !offline_direct_only
                     && (direct.is_some() || live_board
                         || crate::bot::requested(&input.text)
                         || crate::tictactoe::requested(&input.text))
@@ -1738,7 +1755,7 @@ impl AgentHarness {
                         action_cancel_generation: cancel_epoch,
                         current_cancel_generation: self.hub.cancel_epoch(),
                         action_dom_generation: exec_gate.dom_generation(),
-                        provider_ready: model_ready,
+                        provider_ready: model_ready || offline_direct_only,
                         tool,
                         args: &args,
                         bound_window: bound.as_ref(),

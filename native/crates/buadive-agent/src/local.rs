@@ -152,6 +152,14 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "capcut" => Some("capcut"),
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
+        "excel" | "microsoft excel" | "ms excel" => Some("excel"),
+        "word" | "microsoft word" | "ms word" => Some("winword"),
+        "powerpoint" | "power point" | "microsoft powerpoint" | "ms powerpoint" | "ppt" => {
+            Some("powerpnt")
+        }
+        "vs code" | "vscode" | "visual studio code" => Some("code"),
+        "task manager" => Some("taskmgr"),
+        "control panel" => Some("control"),
         "dia" | "dia browser" => Some("Dia"),
         _ => None,
     }
@@ -360,9 +368,11 @@ pub fn launch_with_catalog_state(
         return Some(action);
     }
     // CRITICAL: instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl+w)
-    // MUST ONLY fire on a finalized utterance! On a live partial ("Now go back."), the user may
-    // still be saying "...to WhatsApp", so firing alt+left mid-sentence breaks the current tab!
-    if let Some(action) = instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten()) {
+    // and window actions ("close paint", "minimize chrome") MUST ONLY fire on a finalized utterance!
+    if let Some(action) = instant_scroll(&cmd)
+        .or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten())
+        .or_else(|| is_final.then(|| instant_window_action(&cmd)).flatten())
+    {
         return Some(action);
     }
     // Finalized bare well-known site/app utterance (e.g. user says "LinkedIn." or "Excalidraw."
@@ -620,11 +630,19 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "press escape" | "hit escape" | "click escape" | "deselect" => {
             Some(("hotkey", json!({"keys": "escape"})))
         }
-        "volume up" | "turn up the volume" | "turn volume up" | "louder" => {
+        "volume up" | "turn up volume" | "turn up the volume" | "turn volume up"
+        | "increase volume" | "increase the volume" | "raise volume" | "louder" => {
             Some(("hotkey", json!({"keys": "volume_up"})))
         }
-        "volume down" | "turn down the volume" | "turn volume down" | "quieter" => {
+        "volume down" | "turn down volume" | "turn down the volume" | "turn volume down"
+        | "decrease volume" | "decrease the volume" | "lower volume" | "quieter" => {
             Some(("hotkey", json!({"keys": "volume_down"})))
+        }
+        "mute audio" | "mute sound" | "mute volume" | "mute system" | "mute pc"
+        | "mute laptop" | "mute computer" | "mute speakers" | "toggle mute"
+        | "unmute audio" | "unmute sound" | "unmute volume" | "unmute system"
+        | "unmute pc" | "unmute laptop" | "unmute computer" | "unmute speakers" => {
+            Some(("hotkey", json!({"keys": "volume_mute"})))
         }
         "next song" | "next track" | "skip song" | "skip track" => {
             Some(("hotkey", json!({"keys": "media_next"})))
@@ -632,11 +650,95 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "previous song" | "previous track" | "last song" => {
             Some(("hotkey", json!({"keys": "media_prev"})))
         }
-        "minimize" | "minimize window" | "minimize this" | "minimize this window" => {
+        "minimize" | "minimize window" | "minimize this" | "minimize this window" | "minimize it" => {
             Some(("window_control", json!({"action": "minimize", "title": ""})))
         }
-        "maximize" | "maximize window" | "maximize this" | "maximize this window" => {
+        "maximize" | "maximize window" | "maximize this" | "maximize this window" | "maximize it" => {
             Some(("window_control", json!({"action": "maximize", "title": ""})))
+        }
+        "restore" | "restore window" | "restore this" | "restore this window"
+        | "unmaximize" | "unminimize" => {
+            Some(("window_control", json!({"action": "restore", "title": ""})))
+        }
+        "close window" | "close this window" | "close this app" | "close app"
+        | "close current window" => {
+            Some(("window_control", json!({"action": "close", "title": ""})))
+        }
+        _ => None,
+    }
+}
+
+/// Offline, zero-AI-quota window management for finalized commands naming a target window/app:
+/// `"close paint"`, `"exit notepad"`, `"minimize chrome"`, `"maximize excel"`,
+/// `"restore calculator"`, `"focus vscode"`, `"bring up terminal"`.
+fn instant_window_action(cmd: &str) -> Option<(&'static str, Value)> {
+    let (action, raw) = if let Some(t) = cmd
+        .strip_prefix("close ")
+        .or_else(|| cmd.strip_prefix("exit "))
+        .or_else(|| cmd.strip_prefix("quit "))
+    {
+        ("close", t)
+    } else if let Some(t) = cmd.strip_prefix("minimize ") {
+        ("minimize", t)
+    } else if let Some(t) = cmd.strip_prefix("maximize ") {
+        ("maximize", t)
+    } else if let Some(t) = cmd
+        .strip_prefix("restore ")
+        .or_else(|| cmd.strip_prefix("unminimize "))
+    {
+        ("restore", t)
+    } else if let Some(t) = cmd
+        .strip_prefix("focus ")
+        .or_else(|| cmd.strip_prefix("bring up "))
+        .or_else(|| cmd.strip_prefix("switch window to "))
+    {
+        ("focus", t)
+    } else {
+        return None;
+    };
+
+    let mut target = raw.trim();
+    if target.is_empty()
+        || target.contains(" and ")
+        || target.contains(" then ")
+        || target.contains(", ")
+    {
+        return None;
+    }
+    for prefix in ["the ", "my "] {
+        if let Some(s) = target.strip_prefix(prefix) {
+            target = s.trim();
+        }
+    }
+    for suffix in [" window", " app", " please"] {
+        if let Some(s) = target.strip_suffix(suffix) {
+            target = s.trim();
+        }
+    }
+    if target.len() < 2
+        || is_self_app_alias(target)
+        || matches!(
+            target,
+            "it" | "that" | "this" | "tab" | "this tab" | "current tab" | "tabs" | "all"
+                | "all windows" | "menu" | "popup" | "dialog" | "modal" | "panel"
+                | "sidebar" | "dropdown" | "notification" | "ad" | "ads" | "overlay"
+        )
+    {
+        return None;
+    }
+    // Keep "close <site/app>" safe for compound sub-page clauses like "close video on youtube".
+    if target.contains(" on ") || target.contains(" in ") || target.contains(" of ") {
+        return None;
+    }
+    Some(("window_control", json!({"action": action, "title": target})))
+}
+
+/// Fallback system-mute hotkey when bare `"mute"` / `"unmute"` wasn't already claimed by a
+/// media-player button (like YouTube's in-player `m` toggle). Zero AI quota, works offline.
+pub fn global_mute(goal: &str) -> Option<(&'static str, Value)> {
+    match command(goal).as_str() {
+        "mute" | "unmute" | "mute it" | "unmute it" => {
+            Some(("hotkey", json!({"keys": "volume_mute"})))
         }
         _ => None,
     }
@@ -1591,6 +1693,71 @@ mod tests {
         assert_eq!(playback("Play", &yt_snap).unwrap().1["keys"], "media_play_pause");
         assert_eq!(playback("Mute", &yt_snap).unwrap().1["keys"], "volume_mute");
         assert_eq!(playback("Skip forward", &yt_snap).unwrap().1["keys"], "right");
+    }
+
+    #[test]
+    fn offline_window_and_audio_commands_stay_local_and_safe() {
+        let final_ev = |s: &str| buadive_core::SteerEvent::voice_final(s, s.split_whitespace().count().max(1));
+        let partial = |s: &str| buadive_core::SteerEvent::voice_partial(s, s.split_whitespace().count().max(1));
+
+        // Common apps launch offline without AI
+        assert_eq!(early_launch(&final_ev("Open Excel"), None).unwrap().args["app"], "excel");
+        assert_eq!(early_launch(&final_ev("Open Word"), None).unwrap().args["app"], "winword");
+        assert_eq!(early_launch(&final_ev("Open PowerPoint"), None).unwrap().args["app"], "powerpnt");
+        assert_eq!(early_launch(&final_ev("Open VS Code"), None).unwrap().args["app"], "code");
+
+        // Close / exit / quit / minimize / maximize / restore / focus stay offline
+        let close_paint = early_launch(&final_ev("Close Paint."), None).unwrap();
+        assert_eq!(close_paint.tool, "window_control");
+        assert_eq!(close_paint.args, json!({"action": "close", "title": "paint"}));
+        assert!(!close_paint.has_trailing_clause);
+
+        let exit_np = early_launch(&final_ev("Exit the Notepad app please"), None).unwrap();
+        assert_eq!(exit_np.args, json!({"action": "close", "title": "notepad"}));
+
+        assert_eq!(
+            early_launch(&final_ev("Minimize Chrome"), None).unwrap().args,
+            json!({"action": "minimize", "title": "chrome"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Maximize Excel"), None).unwrap().args,
+            json!({"action": "maximize", "title": "excel"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Restore Calculator"), None).unwrap().args,
+            json!({"action": "restore", "title": "calculator"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Restore"), None).unwrap().args,
+            json!({"action": "restore", "title": ""})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Close window"), None).unwrap().args,
+            json!({"action": "close", "title": ""})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Focus VS Code"), None).unwrap().args,
+            json!({"action": "focus", "title": "vs code"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Bring up Terminal"), None).unwrap().args,
+            json!({"action": "focus", "title": "terminal"})
+        );
+
+        // Volume & mute work offline everywhere
+        assert_eq!(early_launch(&final_ev("Increase volume"), None).unwrap().args["keys"], "volume_up");
+        assert_eq!(early_launch(&final_ev("Lower volume"), None).unwrap().args["keys"], "volume_down");
+        assert_eq!(early_launch(&final_ev("Mute audio"), None).unwrap().args["keys"], "volume_mute");
+        assert_eq!(early_launch(&final_ev("Unmute system"), None).unwrap().args["keys"], "volume_mute");
+        assert_eq!(global_mute("Mute"), Some(("hotkey", json!({"keys": "volume_mute"}))));
+        assert_eq!(global_mute("Unmute it."), Some(("hotkey", json!({"keys": "volume_mute"}))));
+
+        // Safety guards: tab close keeps ctrl+w, partials/self/compounds/UI overlays do not misfire
+        assert_eq!(early_launch(&final_ev("Close tab"), None).unwrap().args["keys"], key("w"));
+        assert!(early_launch(&partial("Close Paint"), None).is_none());
+        assert!(early_launch(&final_ev("Close GlideForth"), None).is_none());
+        assert!(early_launch(&final_ev("Close Paint and open Notepad"), None).is_none());
+        assert!(early_launch(&final_ev("Close popup"), None).is_none());
     }
 
     #[test]
