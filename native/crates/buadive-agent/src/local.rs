@@ -1698,7 +1698,7 @@ mod tests {
     #[test]
     fn offline_window_and_audio_commands_stay_local_and_safe() {
         let final_ev = |s: &str| buadive_core::SteerEvent::voice_final(s, s.split_whitespace().count().max(1));
-        let partial = |s: &str| buadive_core::SteerEvent::voice_partial(s, s.split_whitespace().count().max(1));
+        let partial = |s: &str| buadive_core::SteerEvent::voice_partial(s, s, s.split_whitespace().count().max(1));
 
         // Common apps launch offline without AI
         assert_eq!(early_launch(&final_ev("Open Excel"), None).unwrap().args["app"], "excel");
