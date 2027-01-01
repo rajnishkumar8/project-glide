@@ -138,6 +138,7 @@ enum NotchHit {
     None,
     Stop,
     HideOutput,
+    CopyOutput,
     ToggleMode,
 }
 
@@ -353,6 +354,12 @@ fn update_caption(st: &mut NotchWindowState) {
 /// Stays visible once emitted until the user clicks Hide (or Stop); any newer output automatically
 /// replaces an unhidden one or re-expands the notch height when previously hidden.
 /// Never pops open for user-triggered cancel notices (`"Cancelled by user."`).
+fn animation_time(st: &NotchWindowState) -> f32 {
+    #[cfg(windows)]
+    if platform::reduce_motion() { return 0.; }
+    st.animation_origin.elapsed().as_secs_f32() % 60.
+}
+
 fn is_compact_output_visible(
     output_text: &str,
     output_updated_at: Option<Instant>,
@@ -373,7 +380,7 @@ fn compact_output_lines(output: &str, font: Option<&Font>, scale: f32) -> Vec<St
     if trimmed.is_empty() {
         return Vec::new();
     }
-    let max_w = (COMPACT_W as f32 - 74.0) * scale;
+    let max_w = (COMPACT_W as f32 - 84.0) * scale;
     let px = 12.8 * scale;
     wrap_text_lines(trimmed, font, px, max_w, COMPACT_OUT_MAX_LINES)
 }
@@ -387,7 +394,7 @@ fn compact_output_target_h(output: &str, show: bool, font: Option<&Font>, scale:
         return 0.0;
     }
     let n = lines.len().clamp(1, COMPACT_OUT_MAX_LINES) as f32;
-    (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT).max(34.0)
+    (COMPACT_OUT_PAD_TOP + n * COMPACT_OUT_LINE_H + COMPACT_OUT_PAD_BOT).max(60.0)
 }
 
 fn compact_hide_button_bounds(lw: f32) -> (f32, f32, f32, f32) {
@@ -477,6 +484,9 @@ fn hit_test_expanded(st: &NotchWindowState, client_x: i32, client_y: i32) -> Not
             if lx >= hx0 - 4.0 && lx <= hx1 + 4.0 && ly >= hy0 - 3.0 && ly <= hy1 + 4.0 {
                 return NotchHit::HideOutput;
             }
+            if lx >= hx0 - 4. && lx <= hx1 + 4. && ly >= hy0 + 24. && ly <= hy1 + 28. {
+                return NotchHit::CopyOutput;
+            }
         }
         if lx >= 0.0 && lx <= lw && ly >= 0.0 && ly <= total_h {
             return NotchHit::ToggleMode;
@@ -516,6 +526,7 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                 st.shared.voice.stop_listening();
                 st.shared.harness.lens.clear();
                 st.expanded_row = None;
+                st.details = false;
                 st.hovered_stop = false;
                 st.dismissed_output_at = live.output_updated_at;
                 if live.running {
@@ -526,6 +537,11 @@ fn handle_notch_click(hwnd: Window, x: i32, y: i32) {
                 ensure_timer(hwnd, st, true);
                 drop(guard);
                 render_and_present(hwnd);
+            }
+            NotchHit::CopyOutput => {
+                let reply = live_status(st).output_text.clone();
+                drop(guard);
+                let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(reply));
             }
             NotchHit::HideOutput => {
                 let live = live_status(st);
@@ -706,7 +722,7 @@ fn tick_notch_animation_inner(hwnd: Window) {
             flash: None,
             activity: live.activity,
             clock: &live.output_clock,
-            seconds: st.animation_origin.elapsed().as_secs_f32() % 60.0,
+            seconds: animation_time(st),
             thinking: &live.thinking_text,
             tools: &live.tool_text,
             tool_history: &live.tool_history,
@@ -737,6 +753,14 @@ fn tick_notch_animation_inner(hwnd: Window) {
             *bar += (level - *bar) * (1.0 - (-22.0 * dt).exp());
         }
 
+        #[cfg(windows)]
+        if platform::reduce_motion() {
+            st.anim_progress = target;
+            st.velocity = 0.;
+            st.extra_h = target_extra;
+            st.extra_vel = 0.;
+            st.wave.fill(0.2);
+        }
         let base_settled = (target - st.anim_progress).abs() < 0.001 && st.velocity.abs() < 0.04;
         let extra_settled = (target_extra - st.extra_h).abs() < 0.2 && st.extra_vel.abs() < 0.5;
         if base_settled && extra_settled {
@@ -849,7 +873,7 @@ fn render_and_present_inner(hwnd: Window) {
         }),
         activity: live.activity,
         clock: &live.output_clock,
-        seconds: st.animation_origin.elapsed().as_secs_f32() % 60.0,
+        seconds: animation_time(st),
         thinking: &live.thinking_text,
         tools: &live.tool_text,
         tool_history: &live.tool_history,
@@ -1081,9 +1105,9 @@ fn paint_compact_notch(
     if answering || (!active && t <= 0.68) {
         if let Some(font) = regular.or(bold) {
             #[cfg(windows)]
-            let (display, rgb) = if quick::is_typing() || quick::has_draft() {
+            let (display, rgb) = if quick::editing_prompt() || quick::has_draft() {
                 let txt = quick::typing_text();
-                (if txt.is_empty() { "|".to_string() } else { format!("{txt}|") }, (245, 249, 255))
+                (txt, (245, 249, 255))
             } else {
                 ((if answering { "Ask a follow-up…" } else { "Ask GlideForth…" }).to_string(), (200, 224, 250))
             };
@@ -1205,6 +1229,7 @@ fn paint_compact_notch(
                 scale_rgb((186, 186, 194), out_alpha)
             };
             draw_text(&mut frame, fb, "Hide", hide_px, hx, hy, col);
+            draw_text(&mut frame, fb, "Copy", hide_px, hx, hy + (25. * scale) as i32, col);
         }
 
         // Wrapped monochrome agent reply text
@@ -1270,7 +1295,7 @@ fn paint_notch(
     // Pure borderless obsidian MacBook notch — ZERO white outline!
     let body = notch_path(w, h, (13.0 + t * 9.0) * scale, rows.floating)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::BLACK);
+    paint.set_color_rgba8(11, 24, 47, 255);
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
 
@@ -1914,6 +1939,13 @@ fn preview_inner(path: &str) -> Result<()> {
     #[cfg(windows)]
     {
         quick::preview_all(&bar, 1.5, stem)?;
+        for (percent, scale) in [(100, 1.), (125, 1.25), (200, 2.)] {
+            let scaled = paint_notch(0., 0., scale, &levels, &idle, None, None, false, false, false,
+                regular, bold).ok_or_else(|| anyhow!("Could not paint scaled bar"))?;
+            let prefix = format!("{stem}-{percent}");
+            scaled.save_png(format!("{prefix}-idle.png"))?;
+            quick::preview_all(&scaled, scale, &prefix)?;
+        }
     }
     let compact_samples = [
         (

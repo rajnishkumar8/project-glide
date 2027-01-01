@@ -9,11 +9,14 @@ pub(super) const FORM: usize = 16;
 pub(super) const LOCAL: usize = 17;
 pub(super) const LIVE: usize = 18;
 pub(super) const UPDATES: usize = 19;
-const LOCAL_URL: &str = "http://127.0.0.1:11434/v1";
-const MODELS: [(&str, &str); 3] = [
+pub(super) const LOCAL_URL: &str = "http://127.0.0.1:11434/v1";
+const MODELS: [(&str, &str); 6] = [
     ("qwen3-vl:2b-instruct-q4_K_M", "2B   ·   1.9 GB"),
     ("qwen3-vl:4b-instruct-q4_K_M", "4B   ·   3.3 GB"),
     ("qwen3-vl:8b-instruct-q4_K_M", "8B   ·   6.2 GB"),
+    ("qwen3-vl:2b-instruct-q8_0", "2B   ·   2.7 GB"),
+    ("qwen3-vl:4b-instruct-q8_0", "4B   ·   5.1 GB"),
+    ("qwen3-vl:8b-instruct-q8_0", "8B   ·   9.9 GB"),
 ];
 pub(super) const OPTIONS: [(&str, &str); 4] = [
     ("Connected apps", "Use an existing account on this device"),
@@ -24,6 +27,9 @@ pub(super) const OPTIONS: [(&str, &str); 4] = [
 const PROVIDERS: [ProviderKind; 3] = [
     ProviderKind::GeminiByok, ProviderKind::OpenAiByok, ProviderKind::AnthropicByok,
 ];
+static MEMORY: Mutex<Option<(u64,u64)>> = Mutex::new(None);
+static SELECTED: AtomicUsize = AtomicUsize::new(0);
+static READY: AtomicBool = AtomicBool::new(false);
 static KIND: Mutex<Option<ProviderKind>> = Mutex::new(None);
 static ADDRESS: Mutex<String> = Mutex::new(String::new());
 static MODEL: Mutex<String> = Mutex::new(String::new());
@@ -69,7 +75,16 @@ pub(super) fn route(index: usize, st: &NotchWindowState) {
             local(st, None);
         }
         2 => PAGE.store(KEYS, Ordering::Release),
-        3 => form(None),
+        3 => {
+            form(None);
+            let cfg = st.shared.config.read();
+            if let Some(saved) = cfg.account(&ProviderKind::OpenAiByok)
+                .filter(|a| !a.api.openai_base_url.is_empty() && a.api.openai_base_url != LOCAL_URL) {
+                *ADDRESS.lock() = saved.api.openai_base_url.clone();
+                *MODEL.lock() = saved.model.clone();
+                status("Saved key reused only at the same address");
+            }
+        }
         _ => {}
     }
 }
@@ -159,17 +174,35 @@ fn connect(st: &NotchWindowState, local_model: Option<&str>) {
                 Err(e) => return status(e.to_string()),
             }
         };
-        let key = KEY.lock().trim().to_owned();
+        let mut key = KEY.lock().trim().to_owned();
+        if kind.is_none() && key.is_empty() {
+            if let Some(account) = st.shared.config.read().accounts.iter()
+                .find(|a| a.kind == ProviderKind::OpenAiByok && a.api.openai_base_url == base) {
+                key = account.api.openai_api_key.clone();
+            }
+        }
         if key.is_empty() && base.is_empty() { return status("Enter an API key"); }
         (kind.unwrap_or(ProviderKind::OpenAiByok), base, MODEL.lock().trim().to_owned(), key)
     };
+    if model.is_empty() { return status("Enter the model ID to use"); }
     if BUSY.swap(true, Ordering::AcqRel) { return; }
     let generation = GENERATION.load(Ordering::SeqCst);
     let config = Arc::clone(&st.shared.config);
     status("Checking available models…");
     st.shared.runtime.spawn(async move {
-        let checked = validate(&kind, &base, &key, &model).await;
-        if GENERATION.load(Ordering::SeqCst) == generation && matches!(PAGE.load(Ordering::Acquire), FORM | LOCAL) {
+        let checked = async {
+            let id = validate(&kind, &base, &key, &model).await?;
+            if base == LOCAL_URL {
+                ensure!(is_installed(&id), "Refresh installed models");
+                let response = client()?.post("http://127.0.0.1:11434/api/generate")
+                    .timeout(Duration::from_secs(120))
+                    .json(&serde_json::json!({"model":id, "stream":false, "options":{"num_ctx":4096}}))
+                    .send().await.context("Could not load model")?;
+                ensure!(response.status().is_success(), "Load failed. Check available memory.");
+            }
+            Ok::<_, anyhow::Error>(id)
+        }.await;
+        if GENERATION.load(Ordering::SeqCst) == generation && matches!(PAGE.load(Ordering::Acquire), FORM | LOCAL | PACKAGE) {
             match checked.and_then(|id| activate(&config, kind, &base, id, key)) {
                 Ok(()) => {
                     leave();
@@ -184,10 +217,57 @@ fn connect(st: &NotchWindowState, local_model: Option<&str>) {
     });
 }
 
+fn device_memory() -> Option<(u64,u64)> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let mut dedicated = 0;
+    unsafe {
+        GlobalMemoryStatusEx(&mut memory).ok()?;
+        if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            for i in 0..16 {
+                let Ok(adapter) = factory.EnumAdapters1(i) else { break };
+                if let Ok(desc) = adapter.GetDesc1() {
+                    dedicated = dedicated.max(desc.DedicatedVideoMemory as u64);
+                }
+            }
+        }
+    }
+    Some((memory.ullAvailPhys >> 20, dedicated >> 20))
+}
+
+fn suggestion(free_mb: u64, dedicated_mb: u64) -> Option<usize> {
+    if dedicated_mb >= 8192 && free_mb >= 3072 { Some(2) }
+    else if free_mb >= 6144 || (dedicated_mb >= 6144 && free_mb >= 2048) { Some(1) }
+    else if free_mb >= 3584 { Some(0) }
+    else { None }
+}
+
+fn install_runtime(st: &NotchWindowState) {
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    status("Installing Ollama via Windows Package Manager…");
+    st.shared.runtime.spawn_blocking(|| {
+        use std::os::windows::process::CommandExt;
+        let result = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
+            .and_then(|dir| std::process::Command::new(dir.join(r"Microsoft\WindowsApps\winget.exe"))
+                .args(["install", "--id", "Ollama.Ollama", "--exact", "--source", "winget",
+                       "--silent", "--disable-interactivity"])
+                .creation_flags(0x0800_0000)
+                .status().ok());
+        BUSY.store(false, Ordering::Release);
+        status(if result.is_some_and(|r| r.success()) { "Start Ollama and refresh" }
+            else { "Check winget or install Ollama manually" });
+    });
+}
+
 fn local(st: &NotchWindowState, pull: Option<&'static str>) {
     if BUSY.swap(true, Ordering::AcqRel) { return; }
     status(if pull.is_some() { "Downloading with Ollama…" } else { "Checking Ollama…" });
     st.shared.runtime.spawn(async move {
+        *MEMORY.lock() = tokio::task::spawn_blocking(device_memory).await.ok().flatten();
         let result = async {
             let http = client()?;
             if let Some(model) = pull {
@@ -205,13 +285,24 @@ fn local(st: &NotchWindowState, pull: Option<&'static str>) {
             Ok::<_, anyhow::Error>(())
         }.await;
         BUSY.store(false, Ordering::Release);
-        status(match result { Ok(()) => "Select a model to download or use".into(), Err(e) => e.to_string() });
+        READY.store(result.is_ok(), Ordering::Release);
+        status(match result {
+            Ok(()) => match *MEMORY.lock() {
+                Some((free,vram)) => format!("{} MB RAM free · {} MB dedicated GPU", free, vram),
+                None => "Choose any compatible model".into(),
+            },
+            Err(e) => e.to_string()
+        });
     });
 }
 
 pub(super) fn click(page: usize, index: usize, st: &NotchWindowState) -> (bool, bool) {
     stop_typing();
     match page {
+        FORGET if index < 2 => {
+            if index == 1 { forget_key(st); }
+            PAGE.store(PAGE_YOUR_AI, Ordering::Release);
+        }
         ROUTES => route(index, st),
         KEYS => if let Some(kind) = PROVIDERS.get(index) { form(Some(kind.clone())); },
         FORM if index < 3 && !BUSY.load(Ordering::Acquire) => {
@@ -222,11 +313,24 @@ pub(super) fn click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
         }
         FORM if index == 3 => connect(st, None),
         LOCAL if index < MODELS.len() => {
-            let tag = MODELS[index].0;
-            let installed = INSTALLED.lock().iter().any(|s| s == tag);
-            if installed { connect(st, Some(tag)); } else { local(st, Some(tag)); }
+            SELECTED.store(index, Ordering::Release);
+            PAGE.store(PACKAGE, Ordering::Release);
         }
-        LOCAL if index == 3 => local(st, None),
+        PACKAGE if !BUSY.load(Ordering::Acquire) => {
+            let tag = selected();
+            match index {
+                2 if is_installed(tag) => connect(st, Some(tag)),
+                2 if READY.load(Ordering::Acquire) => local(st, Some(tag)),
+                2 => local(st, None),
+                3 if is_installed(tag) => run_check(st, tag),
+                4 if is_installed(tag) => PAGE.store(REMOVE, Ordering::Release),
+                _ => {}
+            }
+        }
+        REMOVE if index == 1 => remove_package(st, selected()),
+        REMOVE if index == 0 => PAGE.store(PACKAGE, Ordering::Release),
+        LOCAL if index == MODELS.len() => local(st, None),
+        LOCAL if index == MODELS.len()+1 && !READY.load(Ordering::Acquire) => install_runtime(st),
         UPDATES if index == 0 => {
             status("Checking GitHub releases…");
             st.shared.runtime.spawn(async move {
@@ -261,12 +365,47 @@ pub(super) fn items(page: usize) -> Vec<(String,String)> {
             rows.push(("API key".into(),value("•".repeat(KEY.lock().len().min(25)),5)));
             rows.push(("Test and use".into(),"Save key in Windows Credential Manager".into()));
         }
+        FORGET => {
+            rows.push(("Keep key".into(), "Return to Your AI".into()));
+            rows.push(("Remove current key".into(), "Delete from Windows Credential Manager".into()));
+        }
+        REMOVE => {
+            rows.push(("Keep model".into(), selected().into()));
+            rows.push(("Delete from Ollama".into(),"Applies to every app using this runtime".into()));
+        }
+        PACKAGE => {
+            let tag = selected();
+            let index = SELECTED.load(Ordering::Acquire);
+            let size = MODELS[index].1;
+            let precision = if index < 3 { "Q4_K_M" } else { "Q8_0" };
+            rows.push((format!("Qwen3-VL {size}"), format!("Qwen · Apache 2.0 · Instruct {precision}")));
+            let budget = [4,6,9,5,8,13][index];
+            let low = (*MEMORY.lock()).is_some_and(|(ram,gpu)| ram.max(gpu) < budget * 1024);
+            rows.push((format!("Vision included · allow ~{budget} GB memory"),
+                if low { "Memory is tight. Loading may fail or be slow." } else { "Estimate only. Context length affects usage." }.into()));
+            if is_installed(tag) {
+                rows.push(("Use model".into(),"Load locally before changing your selection".into()));
+                rows.push(("Test vision locally".into(),"Two sample images · no desktop access".into()));
+                rows.push(("Remove…".into(),"Review before deleting from Ollama".into()));
+            } else if READY.load(Ordering::Acquire) {
+                rows.push(("Download".into(),"Keep using your current model".into()));
+            } else {
+                rows.push(("Check Ollama".into(),"Start the local runtime before downloading".into()));
+            }
+        }
         LOCAL => {
-            for (tag,label) in MODELS {
+            let recommended = (*MEMORY.lock()).and_then(|(free,gpu)| suggestion(free,gpu));
+            for (i,(tag,label)) in MODELS.into_iter().enumerate() {
                 let installed = INSTALLED.lock().iter().any(|s| s == tag);
-                rows.push((format!("Qwen3-VL {label}"), if installed { "Use installed model" } else { "Download · Instruct Q4_K_M" }.into()));
+                let action = if installed { "Installed" } else { "Details" };
+                let precision = if i < 3 { "Q4_K_M" } else { "Q8_0" };
+                let hint = if Some(i) == recommended { " · Suggested" } else { "" };
+                rows.push((format!("Qwen3-VL {label}{hint}"), format!("{action} · Instruct {precision}")));
             }
             rows.push(("Refresh installed models".into(),"Requires Ollama running on this PC".into()));
+            if !READY.load(Ordering::Acquire) {
+                rows.push(("Install Ollama".into(),"Download the Windows runtime using winget".into()));
+            }
         }
         UPDATES => rows.push(("Check for updates".into(), "GlideForth · 0.6.0 preview · manual installation".into())),
         _ => {}
@@ -288,4 +427,90 @@ fn server_addresses_are_scoped() {
     assert!(endpoint("http://127.0.0.1:11434/v1").is_ok());
     assert!(endpoint("http://example.org").is_err());
     assert!(endpoint("https://key@example.org").is_err());
+}
+
+#[test]
+fn local_recommendation_never_counts_shared_memory_twice() {
+    assert_eq!(suggestion(1200, 0), None);
+    assert_eq!(suggestion(3900, 0), Some(0));
+    assert_eq!(suggestion(7000, 0), Some(1));
+    assert_eq!(suggestion(5000, 16384), Some(2));
+    assert_eq!(MODELS.len(), 6);
+}
+
+fn selected() -> &'static str {
+    MODELS[SELECTED.load(Ordering::Acquire)].0
+}
+
+fn is_installed(tag: &str) -> bool {
+    INSTALLED.lock().iter().any(|s| s == tag)
+}
+
+fn remove_package(st: &NotchWindowState, tag: &'static str) {
+    if st.shared.config.read().model == tag { return status("Switch models before removing this one"); }
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    status("Removing from Ollama…");
+    st.shared.runtime.spawn(async move {
+        let result = async {
+            let reply = client()?.delete("http://127.0.0.1:11434/api/delete")
+                .json(&serde_json::json!({"model":tag})).send().await.context("Cannot reach Ollama")?;
+            ensure!(reply.status().is_success(), "Removal failed. Refresh and retry.");
+            INSTALLED.lock().retain(|s| s != tag);
+            let _ = PAGE.compare_exchange(REMOVE, LOCAL, Ordering::AcqRel, Ordering::Acquire);
+            Ok::<_, anyhow::Error>("Removed from Ollama".to_owned())
+        }.await;
+        BUSY.store(false, Ordering::Release);
+        status(result.unwrap_or_else(|e| e.to_string()));
+    });
+}
+
+fn sample_buttons(target: usize) -> Result<String> {
+    use base64::Engine;
+    let mut image = Pixmap::new(420, 120).context("Could not allocate sample")?;
+    image.fill(Color::from_rgba8(246,248,252,255));
+    let font = inter(true).context("No sample font")?;
+    for i in 0..3 {
+        let x = 15 + i * 136;
+        let mut paint = Paint::default();
+        if i == target { paint.set_color_rgba8(25,80,230,255); }
+        else { paint.set_color_rgba8(60,75,95,255); }
+        let path = rounded_rect(x as f32, 32., 118., 56., 8.).context("Invalid button")?;
+        image.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        let label = if i == target { "Apply" } else { "Cancel" };
+        draw_text(&mut image, font, label, 20., x as i32 + 27, 67, (255,255,255));
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(image.encode_png()?))
+}
+
+fn run_check(st: &NotchWindowState, tag: &'static str) {
+    if BUSY.swap(true, Ordering::AcqRel) { return; }
+    status("Testing two local images…");
+    st.shared.runtime.spawn(async move {
+        let result = async {
+            let http = client()?;
+            let mut times = Vec::new();
+            let mut correct = 0;
+            for target in [2, 0] {
+                let image = sample_buttons(target)?;
+                let start = Instant::now();
+                let data: Value = http.post("http://127.0.0.1:11434/api/generate")
+                    .timeout(Duration::from_secs(120))
+                    .json(&serde_json::json!({"model":tag,"images":[image],"stream":false,
+                        "prompt":"Which button says Apply? Answer only 1 for left, 2 for middle or 3 for right.",
+                        "options":{"num_ctx":4096,"temperature":0,"num_predict":8}}))
+                    .send().await.context("Local test timed out")?.json().await.context("Invalid test response")?;
+                times.push(start.elapsed().as_secs_f32());
+                let answer = data["response"].as_str().context("Vision test failed")?;
+                if answer.trim().parse::<usize>().ok() == Some(target+1) { correct += 1; }
+            }
+            Ok::<_, anyhow::Error>(format!("Buttons {correct}/2 · first {:.1}s · next {:.1}s", times[0], times[1]))
+        }.await;
+        BUSY.store(false, Ordering::Release);
+        status(result.unwrap_or_else(|e| e.to_string()));
+    });
+}
+
+#[test]
+fn local_recommendation_fixture_changes_target() {
+    assert_ne!(sample_buttons(0).unwrap(), sample_buttons(2).unwrap());
 }

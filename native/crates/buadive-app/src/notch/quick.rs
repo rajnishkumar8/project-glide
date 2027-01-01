@@ -40,6 +40,9 @@ const LANGUAGE: usize = 22;
 const DESKTOP: usize = 23;
 const REVIEW: usize = 24;
 const RECORD: usize = 25;
+const PACKAGE: usize = 26;
+const REMOVE: usize = 27;
+const FORGET: usize = 28;
 static FLOW_NAME: Mutex<String> = Mutex::new(String::new());
 static REVIEW_FLOW: Mutex<Option<(crate::workflows::SavedWorkflow, Vec<String>)>> = Mutex::new(None);
 static REVIEW_INDEX: AtomicUsize = AtomicUsize::new(0);
@@ -88,6 +91,7 @@ static INSTALLING: AtomicBool = AtomicBool::new(false);
 static INSTALL_PCT: AtomicU8 = AtomicU8::new(0);
 static PROBING: AtomicBool = AtomicBool::new(false);
 static SWITCH_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
+static QUERY: Mutex<String> = Mutex::new(String::new());
 static MODEL_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
 static PROMPT: Mutex<String> = Mutex::new(String::new());
 static INPUT_TEXT: Mutex<String> = Mutex::new(String::new());
@@ -185,10 +189,15 @@ fn refresh_providers(st: &NotchWindowState) {
 
 fn provider_note(kind: &ProviderKind, st: Option<&ProviderStatus>, cfg: &AppConfig) -> (String, (u8, u8, u8)) {
     if kind.is_byok() {
+        if let Some(server) = cfg.account(kind).filter(|a| !a.api.openai_base_url.is_empty()) {
+            return (if server.api.openai_base_url == connections::LOCAL_URL {
+                "Local · Ollama".into()
+            } else { "Your server · OpenAI compatible".into() }, (161,209,249));
+        }
         let has_key = match kind {
             ProviderKind::GeminiByok => !cfg.account(kind).map_or(&cfg.byok, |a| &a.api).gemini_api_key.is_empty(),
-            ProviderKind::OpenAiByok => !cfg.byok.openai_api_key.is_empty(),
-            ProviderKind::AnthropicByok => !cfg.byok.anthropic_api_key.is_empty(),
+            ProviderKind::OpenAiByok => !cfg.account(kind).map_or(&cfg.byok, |a| &a.api).openai_api_key.is_empty(),
+            ProviderKind::AnthropicByok => !cfg.account(kind).map_or(&cfg.byok, |a| &a.api).anthropic_api_key.is_empty(),
             _ => false,
         };
         if has_key {
@@ -244,8 +253,88 @@ pub(super) fn is_typing() -> bool {
     TYPING_MODE.load(Ordering::Acquire) != 0
 }
 
+// Offsets are always UTF-8 boundaries. Keep the draft and its selection on blur.
+#[derive(Default)]
+struct Selection {
+    anchor: usize,
+    caret: usize,
+    undo: Vec<(String,usize,usize)>,
+}
+static SELECTION: std::sync::LazyLock<Mutex<Selection>> = std::sync::LazyLock::new(Default::default);
+
+impl Selection {
+    fn range(&self) -> std::ops::Range<usize> {
+        self.caret.min(self.anchor)..self.caret.max(self.anchor)
+    }
+
+    fn replace(&mut self, text: &mut String, value: &str) {
+        let range = self.range();
+        if range.is_empty() && value.is_empty() { return; }
+        if self.undo.len() >= 48 { self.undo.remove(0); }
+        self.undo.push((text.clone(), self.anchor, self.caret));
+        self.caret = range.start + value.len();
+        self.anchor = self.caret;
+        text.replace_range(range, value);
+    }
+
+    fn key(&mut self, text: &mut String, vk: u32, ctrl: bool, shift: bool) -> bool {
+        let previous = text[..self.caret].char_indices().next_back().map_or(0, |(i,_)| i);
+        let next = self.caret + text[self.caret..].chars().next().map_or(0, char::len_utf8);
+        match vk {
+            0x41 if ctrl => { self.anchor = 0; self.caret = text.len(); }
+            0x5a if ctrl => {
+                if let Some((old, a, c)) = self.undo.pop() {
+                    *text = old; self.anchor = a; self.caret = c;
+                }
+            }
+            0x43 | 0x58 if ctrl => {
+                if !self.range().is_empty() && arboard::Clipboard::new()
+                    .and_then(|mut c| c.set_text(text[self.range()].to_owned())).is_ok()
+                    && vk == 0x58 { self.replace(text, ""); }
+            }
+            0x08 | 0x2e => {
+                if self.anchor == self.caret { self.anchor = if vk == 8 { previous } else { next }; }
+                self.replace(text, "");
+            }
+            0x24 | 0x23 | 0x25 | 0x27 => {
+                self.caret = match vk {
+                    0x24 => 0, 0x23 => text.len(),
+                    0x25 if !shift && !self.range().is_empty() => self.range().start,
+                    0x27 if !shift && !self.range().is_empty() => self.range().end,
+                    0x25 => previous, _ => next,
+                };
+                if !shift { self.anchor = self.caret; }
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+pub(super) fn editing_prompt() -> bool { TYPING_MODE.load(Ordering::Acquire) == 1 }
+
 pub(super) fn typing_text() -> String {
-    PROMPT.lock().clone()
+    let mut text = PROMPT.lock().clone();
+    if editing_prompt() {
+        let range = SELECTION.lock().range();
+        if range.is_empty() { text.insert(range.start, '│'); }
+        else { text.insert(range.end, '⟧'); text.insert(range.start, '⟦'); }
+    }
+    text
+}
+
+#[test]
+fn compact_notch_unicode_edit_and_undo() {
+    let mut s = Selection::default();
+    let mut text = String::new();
+    s.replace(&mut text, "go 🪶");
+    s.key(&mut text, 0x25, false, true);
+    s.replace(&mut text, "घर");
+    assert_eq!(text, "go घर");
+    s.key(&mut text, 0x5a, true, false);
+    assert_eq!(text, "go 🪶");
+    s.key(&mut text, 0x08, false, false);
+    assert_eq!(text, "go ");
 }
 
 pub(super) fn has_draft() -> bool {
@@ -253,7 +342,7 @@ pub(super) fn has_draft() -> bool {
 }
 
 fn editor(mode: u8) -> &'static Mutex<String> {
-    match mode { 7 => &FLOW_NAME, 2 => &INPUT_TEXT, 3..=5 => connections::field(mode), _ => &PROMPT }
+    match mode { 8 => &QUERY, 7 => &FLOW_NAME, 2 => &INPUT_TEXT, 3..=5 => connections::field(mode), _ => &PROMPT }
 }
 
 pub(super) fn open_settings() {
@@ -296,7 +385,9 @@ fn finish_welcome() {
 
 fn parent_page(page: usize) -> usize {
     match page {
-        ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
+        FORGET | ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
+        REMOVE => PACKAGE,
+        PACKAGE => LOCAL,
         FORM | KEYS | LOCAL | PAGE_SWITCH_AI => if SETUP.load(Ordering::Acquire) { PAGE_WELCOME_2 } else { ROUTES },
         UPDATES => PAGE_MORE,
         PAGE_MORE_MODELS => SPEECH,
@@ -321,7 +412,15 @@ pub(super) fn handle_char(ch: char) -> bool {
     }
     let mut buf = editor(mode).lock();
     let max_len = if mode >= 3 { 1024 } else if mode == 2 { 320 } else { 240 };
+    if mode == 1 {
+        let mut selection = SELECTION.lock();
+        if buf.chars().count() < max_len || !selection.range().is_empty() {
+            selection.replace(&mut buf, &ch.to_string());
+        }
+        return true;
+    }
     if buf.chars().count() < max_len {
+        if mode == 8 { MODEL_PAGE_IDX.store(0, Ordering::Release); }
         buf.push(ch);
         return true;
     }
@@ -365,11 +464,19 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     }
     if mode == 0 && vk == 0x1B && is_open() {
         let page = PAGE.load(Ordering::Acquire);
+        connections::leave();
         PAGE.store(parent_page(page), Ordering::Release);
         return (true, true);
     }
     if mode == 0 {
         return (false, false);
+    }
+    if mode == 1 {
+        let down = |key| unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(key) < 0 };
+        let mut draft = PROMPT.lock();
+        if SELECTION.lock().key(&mut draft, vk, down(0x11), down(0x10)) {
+            return (true, false);
+        }
     }
     if vk == 0x56 && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) } < 0 {
         if let Ok(text) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
@@ -381,17 +488,20 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
         0x1B => {
             // Escape
             stop_typing();
-            editor(mode).lock().clear();
+            if mode == 1 { return (true, true); }
+            if mode == 2 { *INPUT_TEXT.lock() = st.shared.config.read().custom_instructions.clone(); } else { editor(mode).lock().clear(); }
             (true, true)
         }
         0x08 => {
             // Backspace
+            if mode == 8 { MODEL_PAGE_IDX.store(0, Ordering::Release); }
             editor(mode).lock().pop();
             (true, false)
         }
         0x0D => {
             // Enter
             let value = std::mem::take(&mut *editor(mode).lock());
+            *SELECTION.lock() = Selection::default();
             let trimmed = value.trim().to_string();
             stop_typing();
             if mode == 2 {
@@ -419,7 +529,7 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
 pub(super) fn update_hover(_x: f32, y: f32) -> bool {
     let prev = HOVER_IDX.load(Ordering::Acquire);
     let page = PAGE.load(Ordering::Acquire);
-    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL | PAGE_VOICE | MIC | LANGUAGE | DESKTOP) && y >= PANEL_TOP + HEADER_H {
+    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL | PACKAGE | REMOVE | PAGE_VOICE | MIC | LANGUAGE | DESKTOP) && y >= PANEL_TOP + HEADER_H {
         let idx = ((y - PANEL_TOP - HEADER_H) / ROW_H) as usize;
         if idx < 12 { idx } else { usize::MAX }
     } else {
@@ -440,12 +550,12 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         // Sliders / Settings button zone
         if (PANEL_W - 82.0..PANEL_W - 44.0).contains(&x) {
             stop_typing();
-            PAGE.store(if page == PAGE_CLOSED { PAGE_ROOT } else { PAGE_CLOSED }, Ordering::Release);
+            if page == PAGE_CLOSED { open_settings(); } else { close(); }
             return (true, false);
         }
         // Inline "Ask Glide…" text area zone
         if x >= 38.0 && x < PANEL_W - 82.0 {
-            PAGE.store(PAGE_CLOSED, Ordering::Release);
+            close();
             TYPING_MODE.store(1, Ordering::Release);
             return (true, true);
         }
@@ -487,7 +597,7 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             }
             (true, false)
         }
-        ROUTES | KEYS | FORM | LOCAL | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
+        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
         LIVE => click_your_ai(x, ry + 174.0, st),
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
         PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
@@ -503,17 +613,20 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         PAGE_COMMANDS => (true, false),
         PAGE_INSTRUCTIONS => {
             if ry >= 12.0 && ry <= 104.0 {
-                let current = st.shared.config.read().custom_instructions.clone();
-                *INPUT_TEXT.lock() = current;
                 TYPING_MODE.store(2, Ordering::Release);
                 return (true, true);
             }
-            if ry > 104.0 {
-                let text = std::mem::take(&mut *INPUT_TEXT.lock());
+            if (110.0..144.0).contains(&ry) && (PAD_X..PANEL_W-PAD_X).contains(&x) {
+                let text = INPUT_TEXT.lock().clone();
                 stop_typing();
                 let mut cfg = st.shared.config.write();
-                cfg.custom_instructions = text.trim().to_string();
-                let _ = cfg.save();
+                let mut next = cfg.clone();
+                next.custom_instructions = text.trim().to_string();
+                if next.save().is_err() {
+                    toast("Save failed. Your edits are still here.");
+                    return (true, false);
+                }
+                *cfg = next;
                 toast("Instructions saved");
                 PAGE.store(PAGE_MORE, Ordering::Release);
             }
@@ -579,11 +692,11 @@ fn set_provider(st: &NotchWindowState, kind: ProviderKind) {
         .map(|m| m.id)
         .unwrap_or_default();
     let mut cfg = st.shared.config.write();
-    cfg.select_account(kind.clone(), None, &fallback);
-    if cfg.model.is_empty() && !fallback.is_empty() {
-        cfg.model = fallback;
-    }
-    let _ = cfg.save();
+    let mut next = cfg.clone();
+    next.select_account(kind.clone(), None, &fallback);
+    if next.model.is_empty() && !fallback.is_empty() { next.model = fallback; }
+    if next.save().is_err() { return toast("Could not save provider"); }
+    *cfg = next;
     MODEL_PAGE_IDX.store(0, Ordering::Release);
     toast(format!("Switched to {}", cfg.provider.display_name()));
 }
@@ -597,10 +710,17 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     }
     // Row 1 (44..88): Active model -> Live model picker
     if (44.0..88.0).contains(&ry) {
+        QUERY.lock().clear();
         MODEL_PAGE_IDX.store(0, Ordering::Release);
         let cfg = st.shared.config.read();
         let custom = cfg.provider == ProviderKind::OpenAiByok && !cfg.api().openai_base_url.is_empty();
-        PAGE.store(if custom { ROUTES } else { PAGE_MODELS }, Ordering::Release);
+        if custom {
+            let local = cfg.api().openai_base_url == connections::LOCAL_URL;
+            drop(cfg);
+            connections::route(if local { 1 } else { 3 }, st);
+        } else {
+            PAGE.store(PAGE_MODELS, Ordering::Release);
+        }
         return (true, false);
     }
     // Row 2 (88..134): Speed pills (Fast | Balanced | Thorough)
@@ -637,7 +757,7 @@ fn click_your_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     if PAGE.load(Ordering::Acquire) == PAGE_YOUR_AI {
         if ry < 218.0 {
             if x >= PANEL_W * 0.65 && st.shared.config.read().provider.is_byok() {
-                forget_key(st);
+                PAGE.store(FORGET, Ordering::Release);
             } else {
                 PAGE.store(KEYS, Ordering::Release);
             }
@@ -699,7 +819,7 @@ fn forget_key(st: &NotchWindowState) {
 fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     let cfg = st.shared.config.read().clone();
     let list = sorted_providers(&cfg);
-    let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+    let pages = list.len().saturating_sub(PAGE_SIZE) + 1;
     let cur_page = SWITCH_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
     let footer_y = ROW_H * PAGE_SIZE as f32;
     if ry >= footer_y {
@@ -712,7 +832,7 @@ fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
         }
         return (true, false);
     }
-    let idx = cur_page * PAGE_SIZE + (ry / ROW_H) as usize;
+    let idx = cur_page + (ry / ROW_H) as usize;
     if let Some((kind, _, _)) = list.get(idx) {
         if !list[idx].1.as_ref().is_some_and(|p| p.installed && p.signed_in != Some(false) && p.needs_update().is_none()) {
             toast("Install or sign in, then refresh");
@@ -724,10 +844,35 @@ fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     (true, false)
 }
 
+fn matching_models(kind: &ProviderKind) -> Vec<ModelInfo> {
+    let query = QUERY.lock().trim().to_lowercase();
+    models_for(kind).into_iter().filter(|m| query.is_empty()
+        || m.name.to_lowercase().contains(&query)
+        || m.id.to_lowercase().contains(&query)).collect()
+}
+
+pub(super) fn scroll(delta: i16, st: &NotchWindowState) -> bool {
+    let (index, len) = match PAGE.load(Ordering::Acquire) {
+        PAGE_MODELS => (&MODEL_PAGE_IDX, matching_models(&st.shared.config.read().provider).len()),
+        PAGE_SWITCH_AI => (&SWITCH_PAGE_IDX, sorted_providers(&st.shared.config.read()).len()),
+        _ => return false,
+    };
+    let last = len.saturating_sub(PAGE_SIZE);
+    let old = index.load(Ordering::Acquire).min(last);
+    index.store(if delta > 0 { old.saturating_sub(1) } else { (old + 1).min(last) }, Ordering::Release);
+    true
+}
+
 fn click_models(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     let kind = st.shared.config.read().provider.clone();
-    let list = models_for(&kind);
-    let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+    if ry < 40.0 {
+        TYPING_MODE.store(8, Ordering::Release);
+        return (true, true);
+    }
+    stop_typing();
+    let ry = ry - 40.0;
+    let list = matching_models(&kind);
+    let pages = list.len().saturating_sub(PAGE_SIZE) + 1;
     let cur_page = MODEL_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
     let footer_y = ROW_H * PAGE_SIZE as f32;
     if ry >= footer_y {
@@ -740,12 +885,17 @@ fn click_models(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
         }
         return (true, false);
     }
-    let idx = cur_page * PAGE_SIZE + (ry / ROW_H) as usize;
+    let idx = cur_page + (ry / ROW_H) as usize;
     if let Some(m) = list.get(idx) {
         let mut cfg = st.shared.config.write();
-        cfg.model = m.id.clone();
-        cfg.save_model();
-        let _ = cfg.save();
+        let mut next = cfg.clone();
+        next.model = m.id.clone();
+        next.save_model();
+        if next.save().is_err() {
+            toast("Could not save model");
+            return (true, false);
+        }
+        *cfg = next;
         toast(format!("Model: {}", m.name));
         PAGE.store(PAGE_YOUR_AI, Ordering::Release);
     }
@@ -1183,7 +1333,10 @@ fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
     let idx = (ry / ROW_H) as usize;
     match idx {
         0 => PAGE.store(PAGE_COMMANDS, Ordering::Release),
-        1 => PAGE.store(PAGE_INSTRUCTIONS, Ordering::Release),
+        1 => {
+            *INPUT_TEXT.lock() = st.shared.config.read().custom_instructions.clone();
+            PAGE.store(PAGE_INSTRUCTIONS, Ordering::Release);
+        }
         2 => {
             let mut cfg = st.shared.config.write();
             cfg.cursor_glide_ms = if cfg.cursor_glide_ms > 220 { 160 } else { 360 };
@@ -1238,9 +1391,10 @@ fn panel_height(page: usize) -> f32 {
     match page {
         PAGE_ROOT => HEADER_H + ROW_H * ROOT_ITEMS.len() as f32 + 28.0,
         PAGE_YOUR_AI => HEADER_H + 236.0,
-        ROUTES | KEYS | FORM | LOCAL | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
+        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
         LIVE => HEADER_H + 118.0,
-        PAGE_SWITCH_AI | PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
+        PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 84.0,
+        PAGE_SWITCH_AI => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => HEADER_H + preferences(page, None).len() as f32 * ROW_H + 28.0,
         SPEECH => HEADER_H + 362.0,
         PAGE_MORE_MODELS => HEADER_H + ROW_H * 5.0 + 14.0,
@@ -1300,6 +1454,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         FORM => "‹  Connection",
         KEYS => "‹  API key",
         LOCAL => "‹  On this PC",
+        PACKAGE => "‹  Model details",
+        REMOVE => "‹  Confirm removal",
+        FORGET => "‹  Remove API key?",
         LIVE => "‹  Live mode",
         UPDATES => "‹  Updates",
         PAGE_ROOT => "Settings",
@@ -1366,7 +1523,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
             draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
         }
-        ROUTES | KEYS | FORM | LOCAL | UPDATES => {
+        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => {
             for (i, (label, hint)) in connections::items(page).iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 if hover == i || (page == FORM && TYPING_MODE.load(Ordering::Acquire) as usize == i + 3) {
@@ -1378,7 +1535,6 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             draw_lbl(&mut canvas, &connections::note(page), PAD_X, height - 14., 11.5, false, (130, 214, 251));
         }
         PAGE_YOUR_AI => {
-            let api = cfg.account(&ProviderKind::GeminiByok).map_or(&cfg.byok, |a| &a.api);
             let st_opt = provider_status(&cfg.provider);
             let (note, note_rgb) = provider_note(&cfg.provider, st_opt.as_ref(), cfg);
             // Row 0: Active provider
@@ -1448,9 +1604,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         }
         PAGE_SWITCH_AI => {
             let list = sorted_providers(cfg);
-            let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+            let pages = list.len().saturating_sub(PAGE_SIZE) + 1;
             let cur_page = SWITCH_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
-            for (i, (kind, st_opt, _)) in list.iter().skip(cur_page * PAGE_SIZE).take(PAGE_SIZE).enumerate() {
+            for (i, (kind, st_opt, _)) in list.iter().skip(cur_page).take(PAGE_SIZE).enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 let active = cfg.provider == *kind;
                 if active {
@@ -1467,23 +1623,32 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
             paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
             draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
-            let pg = format!("{}/{}", cur_page + 1, pages);
-            draw_lbl(&mut canvas, &pg, width * 0.5 + 8.0, fy + 17.0, 10.0, false, (158, 184, 220));
+            let pg = format!("{}–{} / {}", (cur_page + 1).min(list.len()), (cur_page + PAGE_SIZE).min(list.len()), list.len());
+            draw_lbl(&mut canvas, &pg, width * 0.5 - 24.0, fy + 17.0, 10.0, false, (158, 184, 220));
             paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
             draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
             paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
             draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
         }
         PAGE_MODELS => {
-            let list = models_for(&cfg.provider);
-            let pages = list.len().div_ceil(PAGE_SIZE).max(1);
+            let list = matching_models(&cfg.provider);
+            let query = QUERY.lock().clone();
+            let text = if TYPING_MODE.load(Ordering::Acquire) == 8 { format!("{query}│") }
+                else if query.is_empty() { "Search by model name or ID".into() } else { query };
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 1., width - PAD_X * 2., 34., (22,38,66,245));
+            draw_lbl(&mut canvas, &text, PAD_X + 10., body_y + 23., 13., false, (214,228,248));
+            let body_y = body_y + 40.;
+            if list.is_empty() {
+                draw_lbl(&mut canvas, "No matching models", PAD_X, body_y + 25., 13., false, (184,207,235));
+            }
+            let pages = list.len().saturating_sub(PAGE_SIZE) + 1;
             let cur_page = MODEL_PAGE_IDX.load(Ordering::Acquire).min(pages - 1);
             let cur_id = if cfg.model.trim().is_empty() {
-                list.first().map(|m| m.id.as_str()).unwrap_or("")
+                ""
             } else {
                 cfg.model.as_str()
             };
-            for (i, m) in list.iter().skip(cur_page * PAGE_SIZE).take(PAGE_SIZE).enumerate() {
+            for (i, m) in list.iter().skip(cur_page).take(PAGE_SIZE).enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 let active = cur_id == m.id;
                 if active {
@@ -1499,8 +1664,8 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
             paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
             draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
-            let pg = format!("{}/{}", cur_page + 1, pages);
-            draw_lbl(&mut canvas, &pg, width * 0.5 + 8.0, fy + 17.0, 10.0, false, (158, 184, 220));
+            let pg = format!("{}–{} / {}", (cur_page + 1).min(list.len()), (cur_page + PAGE_SIZE).min(list.len()), list.len());
+            draw_lbl(&mut canvas, &pg, width * 0.5 - 24.0, fy + 17.0, 10.0, false, (158, 184, 220));
             paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
             draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
             paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
@@ -1764,10 +1929,10 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 12.0, width - PAD_X * 2.0, 88.0, (22, 38, 66, 245));
             let val = if typing {
                 format!("{}|", INPUT_TEXT.lock())
-            } else if cfg.custom_instructions.is_empty() {
+            } else if INPUT_TEXT.lock().is_empty() {
                 "Tap here to type preferences…".into()
             } else {
-                cfg.custom_instructions.clone()
+                INPUT_TEXT.lock().clone()
             };
             let lines = wrap_text_lines(&val, Some(regular), 12.0 * scale, (width - 52.) * scale, 4);
             for (i, line) in lines.iter().enumerate() {
@@ -1791,7 +1956,7 @@ fn paint_pill(c: &mut Pixmap, tr: Transform, x: f32, y: f32, w: f32, h: f32, rgb
     }
 }
 
-/// Atmospheric twilight mountain onboarding wizard (GlideForth's own native artwork).
+/// Setup card with a faceted wing, kept clear of the controls.
 #[allow(clippy::too_many_arguments)]
 fn paint_welcome(
     c: &mut Pixmap,
@@ -1811,28 +1976,22 @@ fn paint_welcome(
     p.set_color(Color::from_rgba8(5, 14, 36, 250));
     c.fill_path(&shell, &p, FillRule::Winding, tr, None);
 
-    // Subtle twilight horizon band + layered mountain ridges
-    paint_pill(c, tr, 10.0, PANEL_TOP + 128.0, width - 20.0, 62.0, (24, 62, 128, 72));
-    let ridge_color = [(20, 44, 86, 180), (14, 32, 66, 220), (8, 20, 44, 245)];
-    for (idx, rgba) in ridge_color.iter().enumerate() {
-        let mut pb = PathBuilder::new();
-        let base_y = PANEL_TOP + height - 14.0;
-        let peak_shift = idx as f32 * 22.0;
-        pb.move_to(2.0, base_y);
-        pb.line_to(2.0, PANEL_TOP + 150.0 + peak_shift);
-        pb.line_to(width * 0.28, PANEL_TOP + 118.0 + peak_shift);
-        pb.line_to(width * 0.56, PANEL_TOP + 146.0 + peak_shift);
-        pb.line_to(width * 0.80, PANEL_TOP + 122.0 + peak_shift);
-        pb.line_to(width - 2.0, PANEL_TOP + 148.0 + peak_shift);
-        pb.line_to(width - 2.0, base_y);
-        pb.close();
-        if let Some(path) = pb.finish() {
-            p.set_color(Color::from_rgba8(rgba.0, rgba.1, rgba.2, rgba.3));
-            c.fill_path(&path, &p, FillRule::Winding, tr, None);
+    if page == PAGE_WELCOME_1 {
+        for (points, shade) in [
+            ([(194.,82.),(307.,27.),(239.,75.)], (96,216,255)),
+            ([(239.,75.),(307.,27.),(261.,81.)], (61,132,255)),
+            ([(222.,96.),(239.,75.),(261.,81.)], (44,78,215)),
+            ([(222.,96.),(261.,81.),(242.,94.)], (100,168,255)),
+        ] {
+            let mut facet = PathBuilder::new();
+            facet.move_to(points[0].0, PANEL_TOP + points[0].1);
+            for (x,y) in &points[1..] { facet.line_to(*x, PANEL_TOP + *y); }
+            facet.close();
+            p.set_color_rgba8(shade.0,shade.1,shade.2,255);
+            c.fill_path(&facet.finish()?, &p, FillRule::Winding, tr, None);
         }
     }
-
-    p.set_color(Color::from_rgba8(73, 222, 255, 102));
+    p.set_color_rgba8(145,190,244,65);
     c.stroke_path(&shell, &p, &Stroke { width: 1.2, ..Default::default() }, tr, None);
 
     let txt = |canvas: &mut Pixmap, s: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
@@ -1860,7 +2019,7 @@ fn paint_welcome(
             txt(c, "GlideForth", 18.0, 96.0, 22.0, true, (245, 249, 255));
             txt(c, "Your intent. Effortless execution.", 18.0, 121.0, 12.6, true, (73, 222, 255));
             txt(c, "Drag the left emblem to move the bar.", 18.0, 148.0, 11.0, false, (206, 224, 248));
-            txt(c, "On this PC by default. You stay in control.", 18.0, 166.0, 11.0, false, (182, 206, 236));
+            txt(c, "Choose where to send requests. Esc stops a task.", 18.0, 166.0, 11.0, false, (182, 206, 236));
             paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (40, 84, 245, 255));
             txt(c, "Get started", width * 0.5 - 34.0, 244.0, 12.6, true, (255, 255, 255));
         }
@@ -1914,6 +2073,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("api-keys", KEYS),
         ("server", FORM),
         ("local", LOCAL),
+        ("package", PACKAGE),
         ("live", LIVE),
         ("updates", UPDATES),
         ("switch-ai", PAGE_SWITCH_AI),

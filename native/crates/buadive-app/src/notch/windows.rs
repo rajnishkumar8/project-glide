@@ -385,6 +385,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     // Always-on low-frequency keepalive (1.5s, ~0% CPU) keeps the notch pinned HWND_TOPMOST
     // and recovers instantly after Win+D, Snipping Tool, UWP overlays, or fullscreen exits!
     unsafe {
+        update_animation_setting();
         let _ = SetTimer(hwnd, TIMER_KEEPALIVE_ID, 1500, None);
     }
     sync_pointer_timer(hwnd);
@@ -407,6 +408,18 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         let _ = DestroyWindow(hwnd);
     }
     Ok(())
+}
+
+static REDUCED: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn reduce_motion() -> bool { REDUCED.load(Ordering::Acquire) }
+
+fn update_animation_setting() {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut enabled: i32 = 1;
+    let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0,
+        Some((&mut enabled as *mut i32).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    REDUCED.store(ok.is_ok() && enabled == 0, Ordering::Release);
 }
 
 fn is_light_taskbar() -> bool {
@@ -731,6 +744,15 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(0)
         }
+        0x020A => { // WM_MOUSEWHEEL
+            let handled = state_slot().lock().as_ref().is_some_and(|st|
+                quick::scroll((wparam.0 >> 16) as i16, st));
+            if handled {
+                render_and_present(hwnd);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_MOUSEMOVE => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
@@ -981,6 +1003,7 @@ unsafe extern "system" fn notch_wnd_proc(
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            update_animation_setting();
             refresh_tray_icon(hwnd);
             keep_notch_always_on_top(hwnd, true);
             LRESULT(0)
