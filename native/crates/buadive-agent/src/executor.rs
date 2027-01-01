@@ -3179,6 +3179,8 @@ fn is_self_target_query(q: &str) -> bool {
         "projectglide"
             | "projectglideexe"
             | "projectglidenative"
+            | "glideforth"
+            | "glideforthexe"
             | "glidenative"
             | "glidenativeexe"
             | "glide"

@@ -169,6 +169,8 @@ fn is_self_app_alias(name: &str) -> bool {
         "projectglide"
             | "projectglideexe"
             | "projectglidenative"
+            | "glideforth"
+            | "glideforthexe"
             | "glidenative"
             | "glidenativeexe"
             | "glide"

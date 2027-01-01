@@ -35,7 +35,7 @@ const PAGE_SIZE: usize = 6;
 const ROOT_ITEMS: [(&str, &str, usize); 7] = [
     ("Your AI", "Providers, models & speed", PAGE_YOUR_AI),
     ("Voice and language", "Handy reuse, Whisper & mic", PAGE_VOICE),
-    ("Ask before", "When Glide checks with you", PAGE_ASK_BEFORE),
+    ("Ask before", "When GlideForth checks with you", PAGE_ASK_BEFORE),
     ("Access and privacy", "Taskbar, capture shield & hide", PAGE_ACCESS),
     ("Shortcuts", "Global hotkey & stop key", PAGE_SHORTCUT),
     ("Workflows", "Record & replay local controls", PAGE_WORKFLOWS),
@@ -257,7 +257,7 @@ fn finish_welcome() {
     }
     let _ = std::fs::write(&marker, b"1");
     PAGE.store(PAGE_CLOSED, Ordering::Release);
-    toast("Ready! Click 'Ask Glide…' or tap the mic.");
+    toast("Ready! Click 'Ask GlideForth…' or tap the mic.");
 }
 
 fn parent_page(page: usize) -> usize {
@@ -1091,13 +1091,13 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         return Some(canvas);
     }
 
-    // Translucent deep twilight-indigo glass card
+    // Translucent GlideForth Midnight/Abyss glass card with Glacier rim
     let mut p = Paint::default();
-    let shell = rounded_rect(0.8, PANEL_TOP, width - 1.6, height - 1.0, 16.0)?;
-    p.set_color(Color::from_rgba8(14, 27, 50, 246));
+    let shell = rounded_rect(0.8, PANEL_TOP, width - 1.6, height - 1.0, 18.0)?;
+    p.set_color(Color::from_rgba8(8, 19, 44, 246));
     p.anti_alias = true;
     canvas.fill_path(&shell, &p, FillRule::Winding, tr, None);
-    p.set_color(Color::from_rgba8(120, 174, 248, 108));
+    p.set_color(Color::from_rgba8(73, 222, 255, 86));
     canvas.stroke_path(&shell, &p, &Stroke { width: 1.0, ..Default::default() }, tr, None);
 
     let draw_lbl = |c: &mut Pixmap, val: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
@@ -1148,8 +1148,8 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.6, false, (162, 190, 224));
                 draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (150, 184, 228));
             }
-            let foot = current_toast().unwrap_or_else(|| "Project Glide · v0.6.0-preview".into());
-            draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 156, 198));
+            let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
+            draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
         }
         PAGE_YOUR_AI => {
             let api = cfg.account(&ProviderKind::GeminiByok).map_or(&cfg.byok, |a| &a.api);
@@ -1180,7 +1180,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let tw = (width - PAD_X * 2.0 - 12.0) / 3.0;
             for (idx, (lbl, active)) in [("Fast", is_fast), ("Balanced", is_bal), ("Thorough", is_thorough)].iter().enumerate() {
                 let sx = PAD_X + idx as f32 * (tw + 6.0);
-                paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+                paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
                 let tx = sx + if idx == 0 { 26.0 } else if idx == 1 { 16.0 } else { 14.0 };
                 draw_lbl(&mut canvas, lbl, tx, body_y + 115.0, 10.6, *active, (242, 248, 255));
             }
@@ -1204,9 +1204,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let is_g4 = cfg.live_model != "gemini-3.8-live";
             let ly = PANEL_TOP + body_y + 178.0;
             let hw = (width - PAD_X * 2.0 - 8.0) * 0.5;
-            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 28.0, if is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 28.0, if is_g4 { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
             draw_lbl(&mut canvas, "Gemini 4 Live", PAD_X + 16.0, body_y + 196.0, 10.6, is_g4, (242, 248, 255));
-            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 28.0, if !is_g4 { (53, 134, 246, 255) } else { (29, 46, 74, 235) });
+            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 28.0, if !is_g4 { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
             draw_lbl(&mut canvas, "Gemini 3.8 Live", PAD_X + hw + 20.0, body_y + 196.0, 10.6, !is_g4, (242, 248, 255));
 
             // Row 5: Live start/stop button
@@ -1317,7 +1317,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let x = PAD_X + col as f32 * (cw + 4.0);
                 let y = PANEL_TOP + body_y + 46.0 + r as f32 * 25.0;
                 let sel = cfg.voice.whisper_language == *tag;
-                paint_pill(&mut canvas, tr, x, y, cw, 21.0, if sel { (53, 134, 246, 255) } else { (27, 43, 70, 235) });
+                paint_pill(&mut canvas, tr, x, y, cw, 21.0, if sel { (40, 84, 245, 255) } else { (27, 43, 70, 235) });
                 let lbl = if *tag == "auto" { "Auto" } else { short };
                 draw_lbl(&mut canvas, lbl, x + 5.0, body_y + 60.0 + r as f32 * 25.0, 8.8, sel, (238, 245, 255));
             }
@@ -1375,7 +1375,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let opts = [
                 ("Only when it matters", "Suggested · sending, deleting, buying", cfg.confirm_dialog_enabled && cfg.confirm_risky_only),
                 ("Every click & keystroke", "Slower · you approve each step", cfg.confirm_dialog_enabled && !cfg.confirm_risky_only),
-                ("Never", "Glide acts without asking", !cfg.confirm_dialog_enabled),
+                ("Never", "GlideForth acts without asking", !cfg.confirm_dialog_enabled),
             ];
             for (i, (label, sub, sel)) in opts.iter().enumerate() {
                 let y = body_y + i as f32 * 54.0;
@@ -1404,7 +1404,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ),
                 (
                     "Show in taskbar",
-                    if cfg.show_in_taskbar { "Closing from taskbar quits Glide".into() } else { "Tray icon only".into() },
+                    if cfg.show_in_taskbar { "Click taskbar to hide/show · Close quits".into() } else { "Tray icon only".into() },
                     if cfg.show_in_taskbar { (132, 224, 184) } else { (176, 192, 214) },
                     Some(if cfg.show_in_taskbar { "ON" } else { "OFF" }),
                 ),
@@ -1443,7 +1443,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i, (key, label)) in SHORTCUT_PRESETS.iter().enumerate() {
                 let y = body_y + 28.0 + i as f32 * 40.0;
                 let active = cfg.hotkeys.toggle_notch.eq_ignore_ascii_case(key);
-                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (53, 134, 246, 235) } else { (27, 43, 70, 235) });
+                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (40, 84, 245, 235) } else { (27, 43, 70, 235) });
                 draw_lbl(&mut canvas, label, PAD_X + 12.0, y + 20.0, 11.5, active, (238, 245, 255));
                 if active {
                     draw_lbl(&mut canvas, "✓", width - 36.0, y + 21.0, 12.5, true, (244, 250, 255));
@@ -1475,7 +1475,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("Slower mouse", if slow { "On — easy to follow" } else { "Off — faster pointer" }),
                 ("Reset bar position", "Snap back to top-center"),
                 ("Run welcome setup again", "Re-open onboarding cards"),
-                ("Quit Project Glide", "Exit tray & floating bar"),
+                ("Quit GlideForth", "Exit tray & floating bar"),
             ];
             for (i, (label, sub)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
@@ -1509,7 +1509,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 cfg.custom_instructions.clone()
             };
             draw_lbl(&mut canvas, &val, PAD_X + 10.0, body_y + 38.0, 11.0, false, (224, 236, 252));
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 110.0, width - PAD_X * 2.0, 34.0, (53, 134, 246, 255));
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 110.0, width - PAD_X * 2.0, 34.0, (40, 84, 245, 255));
             draw_lbl(&mut canvas, "Save instructions", PAD_X + 16.0, body_y + 131.0, 12.0, true, (255, 255, 255));
         }
         _ => {}
@@ -1543,13 +1543,13 @@ fn paint_welcome(
     let shell = rounded_rect(0.8, PANEL_TOP, width - 1.6, height - 1.0, 18.0)?;
     let mut p = Paint::default();
     p.anti_alias = true;
-    // Deep twilight sky gradient base
-    p.set_color(Color::from_rgba8(14, 26, 52, 250));
+    // GlideForth Midnight sky base
+    p.set_color(Color::from_rgba8(5, 14, 36, 250));
     c.fill_path(&shell, &p, FillRule::Winding, tr, None);
 
     // Subtle twilight horizon band + layered mountain ridges
-    paint_pill(c, tr, 10.0, PANEL_TOP + 128.0, width - 20.0, 62.0, (44, 72, 134, 72));
-    let ridge_color = [(28, 48, 92, 180), (20, 36, 72, 220), (14, 24, 48, 245)];
+    paint_pill(c, tr, 10.0, PANEL_TOP + 128.0, width - 20.0, 62.0, (24, 62, 128, 72));
+    let ridge_color = [(20, 44, 86, 180), (14, 32, 66, 220), (8, 20, 44, 245)];
     for (idx, rgba) in ridge_color.iter().enumerate() {
         let mut pb = PathBuilder::new();
         let base_y = PANEL_TOP + height - 14.0;
@@ -1568,7 +1568,7 @@ fn paint_welcome(
         }
     }
 
-    p.set_color(Color::from_rgba8(126, 180, 255, 118));
+    p.set_color(Color::from_rgba8(73, 222, 255, 102));
     c.stroke_path(&shell, &p, &Stroke { width: 1.2, ..Default::default() }, tr, None);
 
     let txt = |canvas: &mut Pixmap, s: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
@@ -1580,22 +1580,24 @@ fn paint_welcome(
 
     match page {
         PAGE_WELCOME_1 => {
-            paint_pill(c, tr, 18.0, PANEL_TOP + 22.0, 36.0, 36.0, (56, 134, 250, 255));
-            let mut mark = PathBuilder::new();
-            mark.move_to(24.0, PANEL_TOP + 45.0);
-            mark.line_to(48.0, PANEL_TOP + 30.0);
-            mark.line_to(39.0, PANEL_TOP + 51.0);
-            mark.line_to(36.0, PANEL_TOP + 42.0);
-            mark.close();
-            if let Some(m) = mark.finish() {
-                p.set_color(Color::WHITE);
-                c.fill_path(&m, &p, FillRule::Winding, tr, None);
-            }
-            txt(c, "Project Glide", 18.0, 96.0, 22.0, true, (244, 248, 255));
-            txt(c, "Your computer, by voice.", 18.0, 122.0, 14.0, true, (150, 202, 255));
-            txt(c, "Say what you want or type right in the bar.", 18.0, 148.0, 11.2, false, (206, 222, 246));
-            txt(c, "No heavy window. You stay in control.", 18.0, 166.0, 11.2, false, (186, 206, 236));
-            paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (53, 134, 246, 255));
+            let logo = bua_logo_pixmap();
+            let ls = (44.0 * scale) / logo.width() as f32;
+            c.draw_pixmap(
+                0,
+                0,
+                logo.as_ref(),
+                &PixmapPaint {
+                    quality: FilterQuality::Bilinear,
+                    ..PixmapPaint::default()
+                },
+                Transform::from_scale(ls, ls).post_translate(18.0 * scale, (PANEL_TOP + 22.0) * scale),
+                None,
+            );
+            txt(c, "GlideForth", 18.0, 96.0, 22.0, true, (245, 249, 255));
+            txt(c, "Your intent. Effortless execution.", 18.0, 121.0, 12.6, true, (73, 222, 255));
+            txt(c, "Say what you want or type right in the bar.", 18.0, 148.0, 11.0, false, (206, 224, 248));
+            txt(c, "On this PC by default. You stay in control.", 18.0, 166.0, 11.0, false, (182, 206, 236));
+            paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (40, 84, 245, 255));
             txt(c, "Get started", width * 0.5 - 34.0, 244.0, 12.6, true, (255, 255, 255));
         }
         PAGE_WELCOME_2 => {
@@ -1636,7 +1638,7 @@ fn paint_welcome(
                 };
                 txt(c, badge, width - 78.0, 84.0 + i as f32 * 38.0, 9.6, true, if has { (130, 240, 192) } else { (150, 196, 250) });
             }
-            paint_pill(c, tr, 18.0, PANEL_TOP + 226.0, width - 36.0, 34.0, (53, 134, 246, 255));
+            paint_pill(c, tr, 18.0, PANEL_TOP + 226.0, width - 36.0, 34.0, (40, 84, 245, 255));
             txt(c, "Finish setup", width * 0.5 - 38.0, 247.0, 12.2, true, (255, 255, 255));
         }
     }

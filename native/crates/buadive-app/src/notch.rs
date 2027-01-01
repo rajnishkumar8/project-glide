@@ -1032,11 +1032,12 @@ fn paint_compact_notch(
     let radius = (base_h * 0.46).min(21.) * scale;
     let body = notch_path(w, h, radius, rows.floating)?;
     let mut paint = Paint::default();
-    paint.set_color(Color::from_rgba8(16, 32, 61, 246));
+    // GlideForth brand Midnight-Abyss translucent glass pill with subtle Glacier rim
+    paint.set_color(Color::from_rgba8(8, 19, 44, 246));
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-    paint.set_color(Color::from_rgba8(150, 201, 255, 102));
-    frame.stroke_path(&body, &paint, &Stroke { width: 1.6 * scale, ..Stroke::default() },
+    paint.set_color(Color::from_rgba8(73, 222, 255, 92));
+    frame.stroke_path(&body, &paint, &Stroke { width: 1.4 * scale, ..Stroke::default() },
         Transform::identity(), None);
 
     let transform = Transform::from_scale(scale, scale);
@@ -1044,45 +1045,49 @@ fn paint_compact_notch(
     let (phase, primary_label, sub_label) = resolve_compact_phase(rows);
     let sec = rows.seconds;
 
-    // Glide mark and quick entry. Active tasks retain their dedicated Stop target.
-    paint.set_color(Color::from_rgba8(56, 128, 250, 255));
-    if let Some(tile) = rounded_rect(8., cy - 13., 26., 26., 9.) {
-        frame.fill_path(&tile, &paint, FillRule::Winding, transform, None);
-    }
-    let mut mark = PathBuilder::new();
-    mark.move_to(12., cy + 3.);
-    mark.line_to(29., cy - 7.);
-    mark.line_to(23., cy + 7.);
-    mark.line_to(21., cy + 1.);
-    mark.close();
-    paint.set_color(Color::WHITE);
-    frame.fill_path(&mark.finish()?, &paint, FillRule::Winding, transform, None);
+    // GlideForth chromatic twin-wing emblem (high-res App-256.png baked into OUT_DIR/logo.rgba).
+    let logo = bua_logo_pixmap();
+    let logo_scale = (26.0 * scale) / logo.width() as f32;
+    frame.draw_pixmap(
+        0,
+        0,
+        logo.as_ref(),
+        &PixmapPaint {
+            quality: FilterQuality::Bilinear,
+            ..PixmapPaint::default()
+        },
+        Transform::from_scale(logo_scale, logo_scale).post_translate(8.0 * scale, (cy - 13.0) * scale),
+        None,
+    );
     if t <= 0.68 {
         if let Some(font) = regular.or(bold) {
             #[cfg(windows)]
             let (display, rgb) = if quick::is_typing() {
                 let txt = quick::typing_text();
-                (if txt.is_empty() { "|".to_string() } else { format!("{txt}|") }, (242, 248, 255))
+                (if txt.is_empty() { "|".to_string() } else { format!("{txt}|") }, (245, 249, 255))
             } else {
-                ("Ask Glide…".to_string(), (190, 212, 245))
+                ("Ask GlideForth…".to_string(), (200, 224, 250))
             };
             #[cfg(not(windows))]
-            let (display, rgb) = ("Ask Glide…".to_string(), (190, 212, 245));
-            let clipped = truncate_head(&display, font, 14.0 * scale, (lw - 134.).max(40.) * scale);
-            draw_text(&mut frame, font, &clipped, 14.0 * scale,
-                (45. * scale) as i32, ((cy + 5.) * scale) as i32, rgb);
+            let (display, rgb) = ("Ask GlideForth…".to_string(), (200, 224, 250));
+            let clipped = truncate_head(&display, font, 13.5 * scale, (lw - 130.).max(40.) * scale);
+            draw_text(&mut frame, font, &clipped, 13.5 * scale,
+                (44. * scale) as i32, ((cy + 5.) * scale) as i32, rgb);
         }
         for (offset, knob) in [(-4., 3.), (4., -3.)] {
             let x = lw - 62.;
-            paint.set_color(Color::from_rgba8(185, 214, 249, 255));
+            paint.set_color(Color::from_rgba8(186, 222, 252, 255));
             frame.fill_path(&rounded_rect(x - 8., cy + offset - 0.8, 16., 1.6, 0.8)?,
                 &paint, FillRule::Winding, transform, None);
             frame.fill_path(&PathBuilder::from_circle(x + knob, cy + offset, 2.5)?,
                 &paint, FillRule::Winding, transform, None);
         }
-        paint.set_color(Color::from_rgba8(53, 142, 255, 255));
+        // GlideForth Cobalt primary mic action with Glacier highlight ring
+        paint.set_color(Color::from_rgba8(40, 84, 245, 255));
         if let Some(mic) = PathBuilder::from_circle(lw - 22., cy, 15.) {
             frame.fill_path(&mic, &paint, FillRule::Winding, transform, None);
+            paint.set_color(Color::from_rgba8(73, 222, 255, 110));
+            frame.stroke_path(&mic, &paint, &Stroke { width: 1.0, ..Stroke::default() }, transform, None);
         }
         draw_mic(&mut frame, lw - 22., cy, scale, 255, true);
         return Some(frame);

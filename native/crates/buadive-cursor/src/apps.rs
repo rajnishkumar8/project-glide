@@ -293,6 +293,8 @@ fn is_self_app_name(name: &str) -> bool {
         "projectglide"
             | "projectglideexe"
             | "projectglidenative"
+            | "glideforth"
+            | "glideforthexe"
             | "glidenative"
             | "glidenativeexe"
             | "glide"

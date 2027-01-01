@@ -12,26 +12,29 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
     TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_SPACE,
 };
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
-    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, LoadImageW, PostMessageW,
-    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS, CS_HREDRAW,
-    CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
-    IDC_SIZEALL, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_ACTIVATE, MA_NOACTIVATE,
-    MF_SEPARATOR, MF_STRING, MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL,
-    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, IsIconic, IsWindowVisible, KillTimer, LoadCursorW, LoadIconW, LoadImageW,
+    PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SendMessageW,
+    SetCursor, SetForegroundWindow, SetTimer, SetWindowDisplayAffinity, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TrackPopupMenu, TranslateMessage, UpdateLayeredWindow, CS_DBLCLKS,
+    CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
+    IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_ACTIVATE,
+    MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, SC_MINIMIZE, SC_RESTORE, SM_CXSCREEN,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE,
+    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
+    WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_HOTKEY, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_NULL, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
+    WM_SYSCOMMAND, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 
 pub(super) type Window = HWND;
@@ -294,8 +297,8 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         let hwnd = CreateWindowExW(
             ex_style,
             class_name,
-            w!("Project Glide"),
-            WS_POPUP,
+            w!("GlideForth"),
+            WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU,
             init_x,
             top,
             IDLE_W,
@@ -306,7 +309,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
             None,
         )?;
         if hwnd.0.is_null() {
-            return Err(anyhow!("CreateWindowExW for Project Glide bar returned null"));
+            return Err(anyhow!("CreateWindowExW for GlideForth bar returned null"));
         }
         apply_exe_icons(hwnd);
         // Hide from screenshots/recordings by default; user can toggle in Settings -> Access and privacy.
@@ -371,27 +374,69 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     Ok(())
 }
 
-fn add_tray_icon(hwnd: HWND) {
+fn is_light_taskbar() -> bool {
+    let mut val: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut val as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && val != 0
+}
+
+fn tray_icon_handle() -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    // Embedded in build.rs: ID 1 = App.ico, ID 2 = Tray-light.ico (dark taskbar), ID 3 = Tray-dark.ico (light taskbar).
+    let preferred_id = if is_light_taskbar() { 3usize } else { 2usize };
     unsafe {
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: TRAY_ICON_ID,
-            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
-            uCallbackMessage: WM_TRAY_ICON,
-            hIcon: LoadIconW(
-                GetModuleHandleW(None).unwrap_or_default(),
-                windows::core::PCWSTR(1usize as _),
-            )
-            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
-            .unwrap_or_default(),
-            ..Default::default()
-        };
-        let tip = "Project Glide · Click to toggle the mic · Right-click to open or quit";
-        for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
-            *dst = src;
-        }
+        let hmod = GetModuleHandleW(None).unwrap_or_default();
+        LoadImageW(hmod, PCWSTR(preferred_id as _), IMAGE_ICON, 32, 32, LR_DEFAULTCOLOR)
+            .ok()
+            .filter(|h| !h.is_invalid())
+            .map(|h| windows::Win32::UI::WindowsAndMessaging::HICON(h.0))
+            .or_else(|| LoadIconW(hmod, PCWSTR(1usize as _)).ok())
+            .or_else(|| LoadIconW(None, IDI_APPLICATION).ok())
+            .unwrap_or_default()
+    }
+}
+
+fn build_tray_nid(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TRAY_ICON_ID,
+        uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        uCallbackMessage: WM_TRAY_ICON,
+        hIcon: tray_icon_handle(),
+        ..Default::default()
+    };
+    let tip = "GlideForth · Click to toggle the mic · Right-click to open or quit";
+    for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16()) {
+        *dst = src;
+    }
+    nid
+}
+
+fn add_tray_icon(hwnd: HWND) {
+    let nid = build_tray_nid(hwnd);
+    unsafe {
         TRAY_READY.store(Shell_NotifyIconW(NIM_ADD, &nid).as_bool(), Ordering::Release);
+    }
+}
+
+fn refresh_tray_icon(hwnd: HWND) {
+    if !TRAY_READY.load(Ordering::Acquire) {
+        return;
+    }
+    let nid = build_tray_nid(hwnd);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
 
@@ -412,7 +457,7 @@ fn pick_tray_command(hwnd: HWND) -> usize {
         let _ = AppendMenuW(menu, MF_STRING, TRAY_TOGGLE_BAR_ID, w!("Show / Hide Bar"));
         let _ = AppendMenuW(menu, MF_STRING, TRAY_RESET_POS_ID, w!("Reset Bar Position"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Quit.id(), w!("Quit Project Glide"));
+        let _ = AppendMenuW(menu, MF_STRING, TrayCommand::Quit.id(), w!("Quit GlideForth"));
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
         // Windows only dismisses a tray menu on an outside click if its owner is in the foreground.
@@ -504,7 +549,29 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(1)
         }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_MINIMIZE {
+                quick::stop_typing();
+                quick::close();
+                set_typing_focus(hwnd, false);
+                return unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) };
+            } else if cmd == SC_RESTORE {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                render_and_present(hwnd);
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_HOTKEY => {
+            if unsafe { IsIconic(hwnd).as_bool() } {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                render_and_present(hwnd);
+            }
             let id = wparam.0 as i32;
             if id == ACTIVE_KEY.load(Ordering::Acquire) {
                 toggle_mic(hwnd);
@@ -537,12 +604,25 @@ unsafe extern "system" fn notch_wnd_proc(
             } else if ev == WM_RBUTTONUP {
                 let picked = pick_tray_command(hwnd);
                 if picked == TRAY_TOGGLE_BAR_ID {
-                    if let Some(st) = state_slot().lock().as_ref() {
-                        let mut cfg = st.shared.config.write();
-                        cfg.hide_notch = !cfg.hide_notch;
-                        let _ = cfg.save();
+                    let was_iconic = unsafe { IsIconic(hwnd).as_bool() };
+                    if was_iconic {
+                        if let Some(st) = state_slot().lock().as_ref() {
+                            let mut cfg = st.shared.config.write();
+                            cfg.hide_notch = false;
+                            let _ = cfg.save();
+                        }
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        }
+                        render_and_present(hwnd);
+                    } else {
+                        if let Some(st) = state_slot().lock().as_ref() {
+                            let mut cfg = st.shared.config.write();
+                            cfg.hide_notch = !cfg.hide_notch;
+                            let _ = cfg.save();
+                        }
+                        keep_notch_always_on_top(hwnd, true);
                     }
-                    keep_notch_always_on_top(hwnd, true);
                 } else if picked == TRAY_RESET_POS_ID {
                     if let Some(st) = state_slot().lock().as_ref() {
                         let mut cfg = st.shared.config.write();
@@ -552,6 +632,11 @@ unsafe extern "system" fn notch_wnd_proc(
                         let _ = cfg.save();
                     }
                     *CUSTOM_POS.lock() = None;
+                    if unsafe { IsIconic(hwnd).as_bool() } {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_RESTORE);
+                        }
+                    }
                     keep_notch_always_on_top(hwnd, true);
                 } else if let Some(command) = TrayCommand::from_id(picked) {
                     match command {
@@ -561,6 +646,11 @@ unsafe extern "system" fn notch_wnd_proc(
                                 if cfg.hide_notch {
                                     cfg.hide_notch = false;
                                     let _ = cfg.save();
+                                }
+                            }
+                            if unsafe { IsIconic(hwnd).as_bool() } {
+                                unsafe {
+                                    let _ = ShowWindow(hwnd, SW_RESTORE);
                                 }
                             }
                             quick::open_settings();
@@ -826,6 +916,7 @@ unsafe extern "system" fn notch_wnd_proc(
             LRESULT(0)
         }
         windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE => {
+            refresh_tray_icon(hwnd);
             keep_notch_always_on_top(hwnd, true);
             LRESULT(0)
         }
@@ -873,6 +964,9 @@ fn sync_visibility(hwnd: HWND, hide: bool) -> bool {
 }
 
 fn keep_notch_always_on_top(hwnd: HWND, force_redraw: bool) {
+    if unsafe { IsIconic(hwnd).as_bool() } {
+        return;
+    }
     let display = pointer_display();
     let mut needs_redraw = force_redraw;
     let mut hide = false;
