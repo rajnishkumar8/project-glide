@@ -353,8 +353,20 @@ fn face_for<'a>(primary: &'a Font, ch: char) -> (&'a Font, bool) {
     (primary, false)
 }
 
+thread_local! {
+    static BAR_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Use the font's natural spacing for small bar labels and their layout measurements.
+pub fn with_bar_spacing<T>(render: impl FnOnce() -> T) -> T {
+    let previous = BAR_TEXT.replace(true);
+    let result = render();
+    BAR_TEXT.set(previous);
+    result
+}
+
 pub fn advance(width: f32, size: f32) -> f32 {
-    (width + size * TRACKING).max(0.)
+    if BAR_TEXT.get() { width.max(0.) } else { (width + size * TRACKING).max(0.) }
 }
 
 pub fn char_advance(primary: &Font, ch: char, px: f32) -> f32 {

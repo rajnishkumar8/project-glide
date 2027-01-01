@@ -68,6 +68,7 @@ static INSTALL_PCT: AtomicU8 = AtomicU8::new(0);
 static PROBING: AtomicBool = AtomicBool::new(false);
 static SWITCH_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
 static MODEL_PAGE_IDX: AtomicUsize = AtomicUsize::new(0);
+static PROMPT: Mutex<String> = Mutex::new(String::new());
 static INPUT_TEXT: Mutex<String> = Mutex::new(String::new());
 static TOAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 static HOVER_IDX: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -222,7 +223,15 @@ pub(super) fn is_typing() -> bool {
 }
 
 pub(super) fn typing_text() -> String {
-    INPUT_TEXT.lock().clone()
+    PROMPT.lock().clone()
+}
+
+pub(super) fn has_draft() -> bool {
+    !PROMPT.lock().trim().is_empty()
+}
+
+fn editor(mode: u8) -> &'static Mutex<String> {
+    if mode == 2 { &INPUT_TEXT } else { &PROMPT }
 }
 
 pub(super) fn open_settings() {
@@ -279,7 +288,7 @@ pub(super) fn handle_char(ch: char) -> bool {
     if mode == 0 || ch.is_control() {
         return false;
     }
-    let mut buf = INPUT_TEXT.lock();
+    let mut buf = editor(mode).lock();
     let max_len = if mode == 2 { 320 } else { 240 };
     if buf.chars().count() < max_len {
         buf.push(ch);
@@ -292,24 +301,35 @@ pub(super) fn handle_char(ch: char) -> bool {
 /// Returns `(handled, release_focus)`.
 pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     let mode = TYPING_MODE.load(Ordering::Acquire);
+    if mode == 0 && vk == 0x1B && is_open() {
+        let page = PAGE.load(Ordering::Acquire);
+        PAGE.store(parent_page(page), Ordering::Release);
+        return (true, true);
+    }
     if mode == 0 {
         return (false, false);
+    }
+    if vk == 0x56 && unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x11) } < 0 {
+        if let Ok(text) = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.get_text()) {
+            for ch in text.chars().take(320) { handle_char(ch); }
+        }
+        return (true, false);
     }
     match vk {
         0x1B => {
             // Escape
             stop_typing();
-            INPUT_TEXT.lock().clear();
+            editor(mode).lock().clear();
             (true, true)
         }
         0x08 => {
             // Backspace
-            INPUT_TEXT.lock().pop();
+            editor(mode).lock().pop();
             (true, false)
         }
         0x0D => {
             // Enter
-            let value = std::mem::take(&mut *INPUT_TEXT.lock());
+            let value = std::mem::take(&mut *editor(mode).lock());
             let trimmed = value.trim().to_string();
             stop_typing();
             if mode == 2 {
@@ -364,9 +384,13 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         // Inline "Ask Glide…" text area zone
         if x >= 38.0 && x < PANEL_W - 82.0 {
             PAGE.store(PAGE_CLOSED, Ordering::Release);
-            INPUT_TEXT.lock().clear();
             TYPING_MODE.store(1, Ordering::Release);
             return (true, true);
+        }
+        if x >= PANEL_W - 44.0 && has_draft() {
+            TYPING_MODE.store(1, Ordering::Release);
+            handle_key(0x0D, st);
+            return (true, false);
         }
         // Mic button falls through to toggle_mic in notch.rs
         stop_typing();
@@ -1094,10 +1118,10 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
     // Translucent GlideForth Midnight/Abyss glass card with Glacier rim
     let mut p = Paint::default();
     let shell = rounded_rect(0.8, PANEL_TOP, width - 1.6, height - 1.0, 18.0)?;
-    p.set_color(Color::from_rgba8(8, 19, 44, 246));
+    p.set_color(Color::from_rgba8(13, 28, 55, 251));
     p.anti_alias = true;
     canvas.fill_path(&shell, &p, FillRule::Winding, tr, None);
-    p.set_color(Color::from_rgba8(73, 222, 255, 86));
+    p.set_color(Color::from_rgba8(143, 185, 245, 60));
     canvas.stroke_path(&shell, &p, &Stroke { width: 1.0, ..Default::default() }, tr, None);
 
     let draw_lbl = |c: &mut Pixmap, val: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
@@ -1145,7 +1169,22 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                     }
                 }
                 draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 13.0, true, (238, 245, 255));
-                draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.6, false, (162, 190, 224));
+                let summary = match ROOT_ITEMS[i].2 {
+                    PAGE_YOUR_AI => format!("{} · {}", cfg.provider.display_name(), current_model_label(cfg)),
+                    PAGE_VOICE if !cfg.voice.enabled => "Microphone off".to_string(),
+                    PAGE_VOICE if crate::gemini_live::active() => "Live · Google".to_string(),
+                    PAGE_VOICE => format!("Local speech · {}", cfg.voice.whisper_language),
+                    PAGE_ASK_BEFORE if !cfg.confirm_dialog_enabled => "Optional approvals off".into(),
+                    PAGE_ASK_BEFORE if cfg.confirm_risky_only => "Only for sensitive actions".into(),
+                    PAGE_ASK_BEFORE => "Every step".into(),
+                    PAGE_ACCESS => format!("Capture shield {} · {}", if cfg.exclude_from_capture { "on" } else { "off" },
+                        if cfg.show_in_taskbar { "Tray and taskbar" } else { "Tray only" }),
+                    PAGE_SHORTCUT => format!("{} · Esc to stop", cfg.hotkeys.toggle_notch),
+                    PAGE_WORKFLOWS => format!("{} saved workflows", crate::workflows::list_workflows().len()),
+                    _ => (*sub).to_string(),
+                };
+                let summary = truncate_head(&summary, regular, 12.0 * scale, (width - 56.0) * scale);
+                draw_lbl(&mut canvas, &summary, PAD_X, y + 34.0, 12.0, false, (162, 190, 224));
                 draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (150, 184, 228));
             }
             let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
@@ -1392,7 +1431,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let items: [(&str, String, (u8, u8, u8), Option<&str>); 6] = [
                 (
                     "Microphone",
-                    if cfg.voice.enabled { "Ready (local)".into() } else { "Off".into() },
+                    if cfg.voice.enabled { "Voice enabled".into() } else { "Off".into() },
                     if cfg.voice.enabled { (132, 224, 184) } else { (176, 192, 214) },
                     Some(if cfg.voice.enabled { "ON" } else { "OFF" }),
                 ),
@@ -1661,6 +1700,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("workflows", PAGE_WORKFLOWS),
         ("more", PAGE_MORE),
         ("commands", PAGE_COMMANDS),
+        ("instructions", PAGE_INSTRUCTIONS),
         ("welcome-1", PAGE_WELCOME_1),
         ("welcome-2", PAGE_WELCOME_2),
         ("welcome-3", PAGE_WELCOME_3),

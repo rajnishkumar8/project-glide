@@ -853,8 +853,19 @@ unsafe extern "system" fn notch_wnd_proc(
                 };
                 return LRESULT(0);
             }
-            let result = state_slot().lock().as_ref().map(|st| {
-                if !st.expanded && st.shared.config.read().notch_mode == NotchMode::Compact {
+            let result = state_slot().lock().as_mut().map(|st| {
+                let live = live_status(st);
+                let reply_header = st.expanded && st.extra_h > 0.0 && !live.running
+                    && !st.shared.voice.is_listening() && !crate::gemini_live::active()
+                    && crate::workflows::status().is_none()
+                    && y as f32 / st.scale < COMPACT_H as f32;
+                if reply_header && prefers_compact(st) {
+                    st.dismissed_output_at = live.output_updated_at;
+                    st.expanded = false;
+                    st.extra_h = 0.0;
+                    st.anim_progress = 0.0;
+                }
+                if !st.expanded && prefers_compact(st) {
                     quick::click(x as f32 / st.scale.max(0.5), y as f32 / st.scale.max(0.5), st)
                 } else {
                     (false, false)
