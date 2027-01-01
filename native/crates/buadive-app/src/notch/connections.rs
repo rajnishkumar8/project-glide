@@ -1,5 +1,19 @@
 //! Explicit connection setup, isolated from the currently working account.
 use super::*;
+#[path = "catalog.rs"]
+pub(super) mod catalog;
+pub(super) const ALL_MODELS: usize = 29;
+pub(super) const INSTALLED_MODELS: usize = 30;
+pub(super) const RUNTIME: usize = 31;
+pub(super) const CONSENT: usize = 32;
+static CATALOG_PARENT: AtomicUsize = AtomicUsize::new(LOCAL);
+pub(super) fn preview_memory(memory: Option<(u64,u64)>) { *MEMORY.lock() = memory; }
+pub(super) fn catalog_parent() -> usize { CATALOG_PARENT.load(Ordering::Acquire) }
+static PULLING: AtomicBool = AtomicBool::new(false);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static LOCAL_STATUS: Mutex<String> = Mutex::new(String::new());
+fn local_status(message: impl Into<String>) { *LOCAL_STATUS.lock() = message.into(); wake(); }
+
 use anyhow::{ensure, Context};
 use serde_json::Value;
 
@@ -49,7 +63,10 @@ pub(super) fn leave() {
 }
 
 fn status(message: impl Into<String>) {
-    *STATUS.lock() = message.into();
+    let message = message.into();
+    if matches!(PAGE.load(Ordering::Acquire), PACKAGE | REMOVE | RUNTIME) {
+        *LOCAL_STATUS.lock() = message;
+    } else { *STATUS.lock() = message; }
     wake();
 }
 
@@ -246,53 +263,108 @@ fn suggestion(free_mb: u64, dedicated_mb: u64) -> Option<usize> {
     else { None }
 }
 
-fn install_runtime(st: &NotchWindowState) {
-    if BUSY.swap(true, Ordering::AcqRel) { return; }
-    status("Installing Ollama via Windows Package Manager…");
-    st.shared.runtime.spawn_blocking(|| {
-        use std::os::windows::process::CommandExt;
-        let result = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from)
-            .and_then(|dir| std::process::Command::new(dir.join(r"Microsoft\WindowsApps\winget.exe"))
-                .args(["install", "--id", "Ollama.Ollama", "--exact", "--source", "winget",
-                       "--silent", "--disable-interactivity"])
-                .creation_flags(0x0800_0000)
-                .status().ok());
-        BUSY.store(false, Ordering::Release);
-        status(if result.is_some_and(|r| r.success()) { "Start Ollama and refresh" }
-            else { "Check winget or install Ollama manually" });
-    });
+fn install_runtime() -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    let dir = std::env::var_os("LOCALAPPDATA").context("Missing Windows profile")?;
+    let result = std::process::Command::new(std::path::PathBuf::from(dir).join(r"Microsoft\WindowsApps\winget.exe"))
+        .args(["install", "--id", "Ollama.Ollama", "--exact", "--source", "winget",
+               "--silent", "--disable-interactivity"])
+        .creation_flags(0x0800_0000).status().context("Install Windows App Installer and retry")?;
+    ensure!(result.success(), "Start or install Ollama, then retry");
+    Ok(())
+}
+
+async fn refresh(http: &reqwest::Client) -> Result<()> {
+    let data: Value = http.get("http://127.0.0.1:11434/api/tags")
+        .timeout(Duration::from_secs(2)).send().await.context("Runtime unavailable")?
+        .error_for_status()?.json().await.context("Invalid local response")?;
+    *INSTALLED.lock() = data["models"].as_array().context("Invalid local model list")?.iter()
+        .filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
+    READY.store(true, Ordering::Release);
+    Ok(())
+}
+
+async fn pull_model(http: &reqwest::Client, model: &str) -> Result<()> {
+    let mut reply = http.post("http://127.0.0.1:11434/api/pull")
+        .timeout(Duration::from_secs(7200))
+        .json(&serde_json::json!({"model":model, "stream":true}))
+        .send().await.context("Cannot start download")?.error_for_status()?;
+    let mut buffer = Vec::new();
+    let mut last = String::new();
+    while let Some(chunk) = reply.chunk().await? {
+        buffer.extend_from_slice(&chunk);
+        ensure!(buffer.len() < 1024*1024, "Unexpected download response");
+        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+            let line: Vec<_> = buffer.drain(..=end).collect();
+            if line.iter().all(u8::is_ascii_whitespace) { continue; }
+            let value: Value = serde_json::from_slice(&line)?;
+            ensure!(value.get("error").is_none(), "Check storage and connection, then retry");
+            if value["status"] == "success" { return Ok(()); }
+            let message = match (value["completed"].as_u64(),value["total"].as_u64()) {
+                (Some(done),Some(total)) if total > 0 => format!("Downloading layer · {}%",done.saturating_mul(100)/total),
+                _ => "Preparing model files…".into(),
+            };
+            if last != message { local_status(message.clone()); last = message; }
+        }
+    }
+    ensure!(serde_json::from_slice::<Value>(&buffer).ok().is_some_and(|v| v["status"] == "success"), "Download interrupted. Retry to resume.");
+    Ok(())
 }
 
 fn local(st: &NotchWindowState, pull: Option<&'static str>) {
+    local_job(st, pull, false);
+}
+
+fn local_job(st: &NotchWindowState, pull: Option<&'static str>, consent: bool) {
     if BUSY.swap(true, Ordering::AcqRel) { return; }
-    status(if pull.is_some() { "Downloading with Ollama…" } else { "Checking Ollama…" });
+    CANCEL.store(false, Ordering::Release);
+    local_status("Checking this PC…");
     st.shared.runtime.spawn(async move {
-        *MEMORY.lock() = tokio::task::spawn_blocking(device_memory).await.ok().flatten();
+        let memory = tokio::task::spawn_blocking(device_memory).await.ok().flatten();
+        *MEMORY.lock() = memory;
+        wake();
         let result = async {
             let http = client()?;
-            if let Some(model) = pull {
-                let reply = http.post("http://127.0.0.1:11434/api/pull")
-                    .timeout(Duration::from_secs(7200))
-                    .json(&serde_json::json!({"model":model, "stream":false}))
-                    .send().await.context("Start Ollama and retry")?;
-                let body: Value = reply.json().await.context("Invalid Ollama response")?;
-                ensure!(body["status"] == "success", "Download failed. Check storage and retry");
+            if refresh(&http).await.is_err() {
+                READY.store(false, Ordering::Release);
+                INSTALLED.lock().clear();
+                if !consent {
+                    ensure!(pull.is_none(), "Runtime unavailable. Retry download.");
+                    return Ok(String::new());
+                }
+                local_status("Setting up Ollama…");
+                let installed = tokio::task::spawn_blocking(install_runtime).await?;
+                for _ in 0..15 {
+                    if refresh(&http).await.is_ok() { break; }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                if !READY.load(Ordering::Acquire) {
+                    installed?;
+                    anyhow::bail!("Start Ollama, then retry download");
+                }
             }
-            let data: Value = http.get("http://127.0.0.1:11434/api/tags").send().await
-                .context("Start Ollama, then refresh")?.json().await.context("Cannot list installed models")?;
-            *INSTALLED.lock() = data["models"].as_array().context("Invalid Ollama model list")?.iter()
-                .filter_map(|m| m["name"].as_str().map(str::to_owned)).collect();
-            Ok::<_, anyhow::Error>(())
+            if let Some(tag) = pull {
+                if !is_installed(tag) {
+                    local_status("Starting download…");
+                    PULLING.store(true, Ordering::Release);
+                    tokio::select! {
+                        result = pull_model(&http,tag) => result?,
+                        _ = async {
+                            while !CANCEL.load(Ordering::Acquire) {
+                                tokio::time::sleep(Duration::from_millis(150)).await;
+                            }
+                        } => anyhow::bail!("Download stopped. Retry to resume."),
+                    }
+                    refresh(&http).await?;
+                    ensure!(is_installed(tag), "Model missing. Check storage and retry.");
+                }
+                return Ok("Downloaded · Select Use model to switch".to_owned());
+            }
+            Ok::<_,anyhow::Error>("".to_owned())
         }.await;
+        PULLING.store(false, Ordering::Release);
         BUSY.store(false, Ordering::Release);
-        READY.store(result.is_ok(), Ordering::Release);
-        status(match result {
-            Ok(()) => match *MEMORY.lock() {
-                Some((free,vram)) => format!("{} MB RAM free · {} MB dedicated GPU", free, vram),
-                None => "Choose any compatible model".into(),
-            },
-            Err(e) => e.to_string()
-        });
+        local_status(result.unwrap_or_else(|e| e.to_string()));
     });
 }
 
@@ -312,16 +384,20 @@ pub(super) fn click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
             }
         }
         FORM if index == 3 => connect(st, None),
-        LOCAL if index < MODELS.len() => {
-            SELECTED.store(index, Ordering::Release);
+        RUNTIME if index == 0 => local(st,None),
+        RUNTIME if index == 1 && !READY.load(Ordering::Acquire) => local_job(st,None,true),
+        CONSENT if index == 1 => {
             PAGE.store(PACKAGE, Ordering::Release);
+            local_job(st,Some(selected()),true);
         }
+        CONSENT if index == 2 => PAGE.store(PACKAGE, Ordering::Release),
+        PACKAGE if index == 2 && PULLING.load(Ordering::Acquire) => CANCEL.store(true,Ordering::Release),
         PACKAGE if !BUSY.load(Ordering::Acquire) => {
             let tag = selected();
             match index {
                 2 if is_installed(tag) => connect(st, Some(tag)),
                 2 if READY.load(Ordering::Acquire) => local(st, Some(tag)),
-                2 => local(st, None),
+                2 => PAGE.store(CONSENT,Ordering::Release),
                 3 if is_installed(tag) => run_check(st, tag),
                 4 if is_installed(tag) => PAGE.store(REMOVE, Ordering::Release),
                 _ => {}
@@ -329,8 +405,6 @@ pub(super) fn click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
         }
         REMOVE if index == 1 => remove_package(st, selected()),
         REMOVE if index == 0 => PAGE.store(PACKAGE, Ordering::Release),
-        LOCAL if index == MODELS.len() => local(st, None),
-        LOCAL if index == MODELS.len()+1 && !READY.load(Ordering::Acquire) => install_runtime(st),
         UPDATES if index == 0 => {
             status("Checking GitHub releases…");
             st.shared.runtime.spawn(async move {
@@ -383,28 +457,26 @@ pub(super) fn items(page: usize) -> Vec<(String,String)> {
             let low = (*MEMORY.lock()).is_some_and(|(ram,gpu)| ram.max(gpu) < budget * 1024);
             rows.push((format!("Vision included · allow ~{budget} GB memory"),
                 if low { "Memory is tight. Loading may fail or be slow." } else { "Estimate only. Context length affects usage." }.into()));
-            if is_installed(tag) {
+            if PULLING.load(Ordering::Acquire) {
+                rows.push(("Stop download".into(), "You can resume this download later".into()));
+            } else if is_installed(tag) {
                 rows.push(("Use model".into(),"Load locally before changing your selection".into()));
                 rows.push(("Test vision locally".into(),"Two sample images · no desktop access".into()));
                 rows.push(("Remove…".into(),"Review before deleting from Ollama".into()));
-            } else if READY.load(Ordering::Acquire) {
-                rows.push(("Download".into(),"Keep using your current model".into()));
             } else {
-                rows.push(("Check Ollama".into(),"Start the local runtime before downloading".into()));
+                rows.push(("Download".into(), if READY.load(Ordering::Acquire) { "Keep your current model active" }
+                    else { "Review required software before installing" }.into()));
             }
         }
-        LOCAL => {
-            let recommended = (*MEMORY.lock()).and_then(|(free,gpu)| suggestion(free,gpu));
-            for (i,(tag,label)) in MODELS.into_iter().enumerate() {
-                let installed = INSTALLED.lock().iter().any(|s| s == tag);
-                let action = if installed { "Installed" } else { "Details" };
-                let precision = if i < 3 { "Q4_K_M" } else { "Q8_0" };
-                let hint = if Some(i) == recommended { " · Suggested" } else { "" };
-                rows.push((format!("Qwen3-VL {label}{hint}"), format!("{action} · Instruct {precision}")));
-            }
-            rows.push(("Refresh installed models".into(),"Requires Ollama running on this PC".into()));
+        CONSENT => {
+            rows.push(("Ollama is required".into(), "Already installed? Start it and retry.".into()));
+            rows.push(("Install and download".into(), "Use winget to install Ollama and get the model".into()));
+            rows.push(("Cancel".into(), "Keep your current setup".into()));
+        }
+        RUNTIME => {
+            rows.push(("Check installed models".into(), if READY.load(Ordering::Acquire) { "Ollama is running locally" } else { "Ollama is not responding" }.into()));
             if !READY.load(Ordering::Acquire) {
-                rows.push(("Install Ollama".into(),"Download the Windows runtime using winget".into()));
+                rows.push(("Install Ollama".into(),"Use Windows Package Manager".into()));
             }
         }
         UPDATES => rows.push(("Check for updates".into(), "GlideForth · 0.6.0 preview · manual installation".into())),
@@ -417,6 +489,8 @@ pub(super) fn note(page: usize) -> String {
     match page {
         ROUTES => "Your current connection stays active during setup.".into(),
         KEYS => "Select the provider that issued the key.".into(),
+        CONSENT => "Only this download will be started.".into(),
+        RUNTIME | PACKAGE | REMOVE => LOCAL_STATUS.lock().clone(),
         _ => STATUS.lock().clone(),
     }
 }

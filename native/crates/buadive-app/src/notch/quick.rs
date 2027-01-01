@@ -4,7 +4,7 @@
 use super::*;
 #[path = "connections.rs"]
 mod connections;
-use connections::{ROUTES, KEYS, FORM, LOCAL, LIVE, UPDATES};
+use connections::{catalog, ALL_MODELS, INSTALLED_MODELS, RUNTIME, CONSENT, ROUTES, KEYS, FORM, LOCAL, LIVE, UPDATES};
 static SETUP: AtomicBool = AtomicBool::new(false);
 
 fn connected_page() -> usize {
@@ -387,7 +387,9 @@ fn parent_page(page: usize) -> usize {
     match page {
         FORGET | ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
         REMOVE => PACKAGE,
-        PACKAGE => LOCAL,
+        PACKAGE | RUNTIME => connections::catalog_parent(),
+        CONSENT => PACKAGE,
+        ALL_MODELS | INSTALLED_MODELS => LOCAL,
         FORM | KEYS | LOCAL | PAGE_SWITCH_AI => if SETUP.load(Ordering::Acquire) { PAGE_WELCOME_2 } else { ROUTES },
         UPDATES => PAGE_MORE,
         PAGE_MORE_MODELS => SPEECH,
@@ -526,10 +528,12 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     }
 }
 
-pub(super) fn update_hover(_x: f32, y: f32) -> bool {
+pub(super) fn update_hover(x: f32, y: f32) -> bool {
     let prev = HOVER_IDX.load(Ordering::Acquire);
     let page = PAGE.load(Ordering::Acquire);
-    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL | PACKAGE | REMOVE | PAGE_VOICE | MIC | LANGUAGE | DESKTOP) && y >= PANEL_TOP + HEADER_H {
+    let next = if matches!(page, LOCAL | ALL_MODELS | INSTALLED_MODELS) {
+        catalog::hit(page, x, y - PANEL_TOP - HEADER_H)
+    } else if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | CONSENT | RUNTIME | PACKAGE | REMOVE | PAGE_VOICE | MIC | LANGUAGE | DESKTOP) && y >= PANEL_TOP + HEADER_H {
         let idx = ((y - PANEL_TOP - HEADER_H) / ROW_H) as usize;
         if idx < 12 { idx } else { usize::MAX }
     } else {
@@ -597,7 +601,8 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
             }
             (true, false)
         }
-        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
+        LOCAL | ALL_MODELS | INSTALLED_MODELS => catalog::click(page,x,ry,st),
+        ROUTES | KEYS | FORM | RUNTIME | CONSENT | PACKAGE | REMOVE | FORGET | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
         LIVE => click_your_ai(x, ry + 174.0, st),
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
         PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
@@ -911,7 +916,7 @@ fn click_access(ry: f32, st: &NotchWindowState) -> (bool, bool) {
             let on = cfg.voice.enabled;
             let _ = cfg.save();
             st.shared.voice.reload(cfg.voice.clone());
-            toast(if on { "Microphone ready" } else { "Microphone disabled" });
+            toast(if on { "Voice input enabled" } else { "Microphone disabled" });
         }
         1 => {
             let mut cfg = st.shared.config.write();
@@ -921,7 +926,7 @@ fn click_access(ry: f32, st: &NotchWindowState) -> (bool, bool) {
             drop(cfg);
             platform::set_capture_excluded(excl);
             toast(if excl {
-                "Hidden from screenshots & recordings"
+                "Capture exclusion requested"
             } else {
                 "Visible in screenshots & recordings"
             });
@@ -1391,7 +1396,8 @@ fn panel_height(page: usize) -> f32 {
     match page {
         PAGE_ROOT => HEADER_H + ROW_H * ROOT_ITEMS.len() as f32 + 28.0,
         PAGE_YOUR_AI => HEADER_H + 236.0,
-        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
+        LOCAL | ALL_MODELS | INSTALLED_MODELS => HEADER_H + catalog::height(page),
+        ROUTES | KEYS | FORM | RUNTIME | CONSENT | PACKAGE | REMOVE | FORGET | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
         LIVE => HEADER_H + 118.0,
         PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 84.0,
         PAGE_SWITCH_AI => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
@@ -1444,6 +1450,11 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
 
     let draw_lbl = |c: &mut Pixmap, val: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
         let face = if strong { bold } else { regular };
+        // Respect compact controls while keeping body text legible at 100% DPI.
+        let sz = if x <= 36. && sz >= 9.5 {
+            sz.max(if strong { 13.5 } else { 12.5 })
+        } else { sz };
+        let rgb = if rgb == (162, 190, 224) { (192, 211, 238) } else { rgb };
         let clipped = truncate_head(val, face, sz * scale, (width - x - 12.0).max(20.0) * scale);
         draw_text(c, face, &clipped, sz * scale, (x * scale) as i32, ((PANEL_TOP + y) * scale) as i32, rgb);
     };
@@ -1453,7 +1464,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         ROUTES => "‹  Change AI",
         FORM => "‹  Connection",
         KEYS => "‹  API key",
-        LOCAL => "‹  On this PC",
+        LOCAL | ALL_MODELS | INSTALLED_MODELS => "‹  On this PC",
+        CONSENT => "‹  Review download",
+        RUNTIME => "‹  Advanced settings",
         PACKAGE => "‹  Model details",
         REMOVE => "‹  Confirm removal",
         FORGET => "‹  Remove API key?",
@@ -1480,7 +1493,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         PAGE_INSTRUCTIONS => "‹  Instructions",
         _ => "Settings",
     };
-    draw_lbl(&mut canvas, title, PAD_X, 27.0, 14.5, true, (240, 246, 255));
+    draw_lbl(&mut canvas, title, PAD_X, 28.0, 16.0, true, (240, 246, 255));
     draw_lbl(&mut canvas, "×", width - 28.0, 27.0, 17.0, true, (175, 200, 232));
     // Hairline under header
     p.set_color(Color::from_rgba8(140, 185, 245, 42));
@@ -1501,7 +1514,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                         canvas.fill_path(&hl, &p, FillRule::Winding, tr, None);
                     }
                 }
-                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 13.0, true, (238, 245, 255));
+                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 14.5, true, (238, 245, 255));
                 let summary = match ROOT_ITEMS[i].2 {
                     PAGE_YOUR_AI => format!("{} · {}", cfg.provider.display_name(), current_model_label(cfg)),
                     PAGE_VOICE if !cfg.voice.enabled => "Microphone off".to_string(),
@@ -1516,17 +1529,20 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                     PAGE_WORKFLOWS => format!("{} saved workflows", crate::workflows::list_workflows().len()),
                     _ => (*sub).to_string(),
                 };
-                let summary = truncate_head(&summary, regular, 12.0 * scale, (width - 56.0) * scale);
+                let summary = truncate_head(&summary, regular, 12.5 * scale, (width - 56.0) * scale);
                 draw_lbl(&mut canvas, &summary, PAD_X, y + 34.0, 12.0, false, (162, 190, 224));
                 draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (150, 184, 228));
             }
             let foot = current_toast().unwrap_or_else(|| "GlideForth · v0.6.0-preview".into());
             draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
         }
-        ROUTES | KEYS | FORM | LOCAL | PACKAGE | REMOVE | FORGET | UPDATES => {
+        LOCAL | ALL_MODELS | INSTALLED_MODELS => catalog::paint(&mut canvas,scale,page,cfg)?,
+        ROUTES | KEYS | FORM | RUNTIME | CONSENT | PACKAGE | REMOVE | FORGET | UPDATES => {
             for (i, (label, hint)) in connections::items(page).iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
-                if hover == i || (page == FORM && TYPING_MODE.load(Ordering::Acquire) as usize == i + 3) {
+                if (page == PACKAGE && i == 2) || (page == CONSENT && i == 1) {
+                    paint_pill(&mut canvas, tr, 7., PANEL_TOP+y, width-14., ROW_H-1., if hover == i { (38,95,208,255) } else { (31,75,165,255) });
+                } else if hover == i || (page == FORM && TYPING_MODE.load(Ordering::Acquire) as usize == i + 3) {
                     paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (40, 78, 136, 210));
                 }
                 draw_lbl(&mut canvas, label, PAD_X, y + 17., 13., true, (240, 246, 255));
@@ -1799,7 +1815,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ),
                 (
                     "Hide from recordings",
-                    if cfg.exclude_from_capture { "Hidden from OBS & screenshots".into() } else { "Visible in screen recordings".into() },
+                    if cfg.exclude_from_capture { "Requested for compatible capture apps".into() } else { "Visible in screen recordings".into() },
                     if cfg.exclude_from_capture { (132, 224, 184) } else { (148, 200, 255) },
                     Some(if cfg.exclude_from_capture { "ON" } else { "OFF" }),
                 ),
@@ -1817,13 +1833,13 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ),
                 (
                     "Cloud sharing",
-                    if crate::gemini_live::active() { "Mic → Google Live".into() } else { "Local only until you ask".into() },
+                    if crate::gemini_live::active() { "Mic → Google Live".into() } else { "Requests follow your selected provider".into() },
                     (162, 190, 224),
                     None,
                 ),
                 (
-                    "Excluded apps",
-                    "Password managers & banks blocked".into(),
+                    "Sensitive apps",
+                    "Pause before opening private information".into(),
                     (132, 224, 184),
                     None,
                 ),
@@ -2039,7 +2055,7 @@ fn paint_welcome(
             txt(c, "Choose your voice", 18.0, 28.0, 18.0, true, (244, 248, 255));
             let handy = SpeechModel::ParakeetTdt.installed_path().is_some();
             let sub = if handy {
-                "Handy Parakeet TDT detected! Ready to reuse."
+                "Handy found. Select it to reuse the model."
             } else {
                 "Whisper supports Hindi, Hinglish & 99 langs."
             };
@@ -2073,6 +2089,10 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("api-keys", KEYS),
         ("server", FORM),
         ("local", LOCAL),
+        ("all-models", ALL_MODELS),
+        ("installed", INSTALLED_MODELS),
+        ("runtime", RUNTIME),
+        ("consent", CONSENT),
         ("package", PACKAGE),
         ("live", LIVE),
         ("updates", UPDATES),
@@ -2096,6 +2116,13 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("welcome-2", PAGE_WELCOME_2),
         ("welcome-3", PAGE_WELCOME_3),
     ];
+    // Deterministic fixtures, independent of the CI runner hardware.
+    for (name, memory) in [("low-memory",Some((1400,0))), ("unknown-memory",None)] {
+        connections::preview_memory(memory);
+        paint(bar,scale,&cfg,LOCAL).ok_or_else(|| anyhow!("Could not render {name}"))?
+            .save_png(format!("{stem}-{name}.png"))?;
+    }
+    connections::preview_memory(Some((7200,0)));
     for (name, page) in shots {
         paint(bar, scale, &cfg, page)
             .ok_or_else(|| anyhow!("Could not render {name}"))?

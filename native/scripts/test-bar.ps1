@@ -61,19 +61,25 @@ try {
             if ($pass -eq 1) {
                 $idle = [BarProbe]::Bounds($h)
                 $scale = ($idle.Right - $idle.Left) / 360.0
-                foreach ($point in @(@(298,21), @(100,114), @(100,114), @(340,72))) {
+                foreach ($point in @(@(298,21), @(100,114), @(100,114), @(90,158), @(180,120), @(300,120), @(70,120), @(340,72))) {
                     $px = [int]($point[0] * $scale)
                     $py = [int]($point[1] * $scale)
                     [BarProbe]::Send($h,0x201,1,$px,$py)
                     [BarProbe]::Send($h,0x202,0,$px,$py)
                     Start-Sleep -Milliseconds 250
                     $panel = [BarProbe]::Bounds($h)
+                    if ($point[1] -eq 120) {
+                        $expected = if ($point[0] -eq 70) { 406 } else { 560 }
+                        if ([Math]::Abs(($panel.Bottom - $panel.Top) - $expected * $scale) -gt 3) {
+                            throw "Model tab at $px,$py did not open its panel"
+                        }
+                    }
                     $expanded = ($panel.Bottom - $panel.Top) -gt (100 * $scale)
                     if ($expanded -ne ($point[0] -ne 340)) {
                         throw "Settings navigation failed at $px,$py"
                     }
                 }
-                Write-Host "Opened settings, provider routes and closed the panel"
+                Write-Host "Opened settings, provider routes, all three model tabs and closed the panel"
                 foreach ($delta in -70,110) {
                     $before = [BarProbe]::Bounds($h)
                     [BarProbe]::Send($h,0x201,1,18,18)
