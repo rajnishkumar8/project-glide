@@ -82,6 +82,11 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
         Ok(())
     };
 
+    if result.is_ok() {
+        // Remove the legacy Run value only after applying the requested preference.
+        let legacy = wide_null("Project Glide");
+        let _ = unsafe { RegDeleteValueW(hkey, PCWSTR(legacy.as_ptr())) };
+    }
     unsafe {
         let _ = RegCloseKey(hkey);
     }
@@ -107,19 +112,13 @@ pub fn is_launch_at_startup_enabled() -> bool {
     if status.is_err() {
         return false;
     }
-    let mut len = 0u32;
-    let present = unsafe {
-        RegQueryValueExW(
-            hkey,
-            PCWSTR(name.as_ptr()),
-            None,
-            None,
-            None,
-            Some(&mut len),
-        )
-        .is_ok()
-            && len > 0
-    };
+    let present = [name, wide_null("Project Glide")].iter().any(|key| {
+        let mut len = 0u32;
+        unsafe {
+            RegQueryValueExW(hkey, PCWSTR(key.as_ptr()), None, None, None, Some(&mut len)).is_ok()
+                && len > 0
+        }
+    });
     unsafe {
         let _ = RegCloseKey(hkey);
     }

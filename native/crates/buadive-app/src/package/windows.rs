@@ -19,7 +19,7 @@ pub fn installed_path() -> Result<PathBuf> {
     Ok(
         PathBuf::from(std::env::var_os("LOCALAPPDATA").context("Missing LocalAppData")?)
             .join("Programs")
-            .join("Project Glide")
+            .join("ProjectGlideNative")
             .join("glide-native.exe"),
     )
 }

@@ -1,4 +1,4 @@
-//! GlideForth native GlideForth-inspired floating Settings & First-Run Onboarding panels.
+//! GlideForth native floating Settings & First-Run Onboarding panels.
 //! Rendered purely via `tiny-skia` + `Inter` directly attached to the floating pill —
 //! zero bulky IDE sidebar window, zero "Open full settings" bounce, zero jargon.
 use super::*;
@@ -1595,7 +1595,7 @@ fn paint_welcome(
             );
             txt(c, "GlideForth", 18.0, 96.0, 22.0, true, (245, 249, 255));
             txt(c, "Your intent. Effortless execution.", 18.0, 121.0, 12.6, true, (73, 222, 255));
-            txt(c, "Say what you want or type right in the bar.", 18.0, 148.0, 11.0, false, (206, 224, 248));
+            txt(c, "Drag the left emblem to move the bar.", 18.0, 148.0, 11.0, false, (206, 224, 248));
             txt(c, "On this PC by default. You stay in control.", 18.0, 166.0, 11.0, false, (182, 206, 236));
             paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (40, 84, 245, 255));
             txt(c, "Get started", width * 0.5 - 34.0, 244.0, 12.6, true, (255, 255, 255));

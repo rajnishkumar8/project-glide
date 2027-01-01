@@ -717,10 +717,12 @@ unsafe extern "system" fn notch_wnd_proc(
             {
                 let mut d = DRAG.lock();
                 if d.armed {
-                    let mut cur = POINT::default();
-                    if unsafe { GetCursorPos(&mut cur).is_ok() } {
-                        let dx = cur.x - d.start_cursor.0;
-                        let dy = cur.y - d.start_cursor.1;
+                    // Use the signed coordinates of this captured event, not the
+                    // cursor position of a potentially later event in the queue.
+                    let mut rect = windows::Win32::Foundation::RECT::default();
+                    if unsafe { GetWindowRect(hwnd, &mut rect).is_ok() } {
+                        let dx = rect.left + x - d.start_cursor.0;
+                        let dy = rect.top + y - d.start_cursor.1;
                         if !d.dragging && (dx.abs() > 4 || dy.abs() > 4) {
                             d.dragging = true;
                         }
@@ -815,17 +817,15 @@ unsafe extern "system" fn notch_wnd_proc(
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
             if state_slot().lock().as_ref().is_some_and(|st| over_emblem(st, x, y)) {
-                let mut cur = POINT::default();
                 let mut rect = windows::Win32::Foundation::RECT::default();
                 unsafe {
-                    let _ = GetCursorPos(&mut cur);
-                    let _ = GetWindowRect(hwnd, &mut rect);
+                    if GetWindowRect(hwnd, &mut rect).is_err() { return LRESULT(0); }
                     SetCapture(hwnd);
                 }
                 *DRAG.lock() = DragState {
                     armed: true,
                     dragging: false,
-                    start_cursor: (cur.x, cur.y),
+                    start_cursor: (rect.left + x, rect.top + y),
                     start_origin: (rect.left, rect.top),
                     win_w: (rect.right - rect.left).max(1),
                     win_h: (rect.bottom - rect.top).max(1),

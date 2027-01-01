@@ -12,6 +12,10 @@ $app = Join-Path $dir 'glide-native.exe'
 try {
     if (!(Test-Path $key) -or !(Test-Path $link)) { throw 'Registration missing' }
     if (Compare-Object @('glide-native.exe','LICENSE','THIRD_PARTY_NOTICES.md','unins000.dat','unins000.exe') (Get-ChildItem $dir -Name)) { throw 'Unexpected payload' }
+    if ((Get-ItemProperty $key).DisplayName -notlike 'GlideForth*') { throw 'Unexpected uninstall name' }
+    $bytes = [IO.File]::ReadAllBytes($app)
+    $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+    if ([BitConverter]::ToUInt16($bytes, $pe + 24 + 68) -ne 2) { throw 'Expected Windows GUI subsystem' }
     $version = Start-Process $app '--version' -Wait -PassThru -RedirectStandardOutput "$PWD\version.txt"
     if ($version.ExitCode) { throw 'App failed' }
     $identity = Get-Content version.txt
@@ -22,6 +26,7 @@ try {
     foreach ($state in 'idle','settings','models','voice','your-ai','welcome-1') {
         if (!(Test-Path "dist-previews\bar-$state.png")) { throw "Missing preview $state" }
     }
+    & "$PSScriptRoot\test-bar.ps1" -App $app
     $probe = Start-Process $app 'mcp --http 127.0.0.1:8787' -PassThru -RedirectStandardError "$PWD\mcp.log"
     if (!$probe.WaitForExit(5000)) { $probe.Kill(); throw 'HTTP server did not refuse startup' }
     if (!$probe.ExitCode -or !(Select-String -Path mcp.log -SimpleMatch 'HTTP MCP disabled')) { throw 'Unexpected MCP result' }
