@@ -19,7 +19,7 @@ install -Dm644 "$(dirname "$0")/../assets/cursor.png" "$data/icons/hicolor/256x2
 cat > "$data/applications/buadive.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=BUA Dive
+Name=GlideForth
 Exec="$dest"
 Icon=buadive
 Terminal=false

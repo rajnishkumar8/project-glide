@@ -1,5 +1,5 @@
 //! Per-user login startup registration (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows).
-//! Launches Project Glide silently into the tray with the Dynamic Notch active (`buadive gui --background`).
+//! Launches GlideForth silently into the tray with the Dynamic Notch active (`buadive gui --background`).
 
 use anyhow::Result;
 #[cfg(windows)]
@@ -16,20 +16,20 @@ use windows::Win32::System::Registry::{
 #[cfg(windows)]
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 #[cfg(windows)]
-const VALUE_NAME: &str = "Project Glide";
+const VALUE_NAME: &str = "GlideForth";
 
 #[cfg(windows)]
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-/// Formats the quoted Registry command line launching Project Glide in background tray + notch mode.
+/// Formats the quoted Registry command line launching GlideForth in background tray + notch mode.
 #[allow(dead_code)]
 pub fn startup_command(exe: &Path) -> String {
     format!("\"{}\" gui --background", exe.display())
 }
 
-/// Enables or disables starting Project Glide automatically when the current user signs in.
+/// Enables or disables starting GlideForth automatically when the current user signs in.
 #[cfg(target_os = "macos")]
 pub fn set_launch_at_startup(_enabled: bool) -> Result<()> {
     Ok(())
@@ -41,7 +41,7 @@ pub fn is_launch_at_startup_enabled() -> bool {
     false
 }
 
-/// Enables or disables starting Project Glide automatically when the current Windows user signs in.
+/// Enables or disables starting GlideForth automatically when the current Windows user signs in.
 #[cfg(windows)]
 pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
     let subkey = wide_null(RUN_SUBKEY);
@@ -88,7 +88,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
     result
 }
 
-/// Returns `true` when `HKCU\...\Run\Project Glide` is currently present.
+/// Returns `true` when `HKCU\...\Run\GlideForth` is currently present.
 #[cfg(windows)]
 #[allow(dead_code)]
 pub fn is_launch_at_startup_enabled() -> bool {
@@ -132,10 +132,10 @@ mod tests {
 
     #[test]
     fn formats_quoted_background_startup_command() {
-        let cmd = startup_command(Path::new(r"C:\Users\Ali\AppData\Local\Programs\Project Glide\glide-native.exe"));
+        let cmd = startup_command(Path::new(r"C:\Users\Ali\AppData\Local\Programs\GlideForth\glide-native.exe"));
         assert_eq!(
             cmd,
-            r#""C:\Users\Ali\AppData\Local\Programs\Project Glide\glide-native.exe" gui --background"#
+            r#""C:\Users\Ali\AppData\Local\Programs\GlideForth\glide-native.exe" gui --background"#
         );
     }
 }
@@ -159,7 +159,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
         std::fs::write(
             path,
             format!(
-                "[Desktop Entry]\nType=Application\nName=Project Glide\nExec=\"{}\" gui --background\n",
+                "[Desktop Entry]\nType=Application\nName=GlideForth\nExec=\"{}\" gui --background\n",
                 exe.replace('%', "%%")
             ),
         )?;

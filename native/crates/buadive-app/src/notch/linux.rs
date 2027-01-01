@@ -52,11 +52,11 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     }
     let (open_companion, quit) = (Arc::clone(&shared.open_companion), Arc::clone(&shared.quit));
     let logo = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba")).to_vec();
-    let spec = TraySpec::new("buadive", "Project Glide", TrayIcon::rgba(256, 256, logo))
-        .tooltip("Project Glide · Click to toggle the mic · Right-click to open or quit")
+    let spec = TraySpec::new("buadive", "GlideForth", TrayIcon::rgba(256, 256, logo))
+        .tooltip("GlideForth · Click to toggle the mic · Right-click to open or quit")
         .menu(vec![
-            TrayItem::action(TrayCommand::Open.id().to_string(), "Open Project Glide"),
-            TrayItem::action(TrayCommand::Quit.id().to_string(), "Quit Project Glide"),
+            TrayItem::action(TrayCommand::Open.id().to_string(), "Open GlideForth"),
+            TrayItem::action(TrayCommand::Quit.id().to_string(), "Quit GlideForth"),
         ]);
     let tray = Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => send(Input::Toggle),

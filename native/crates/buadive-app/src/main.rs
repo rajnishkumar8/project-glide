@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_control;
 mod dependencies;
 mod updates;
@@ -48,7 +50,7 @@ use std::time::Duration;
 #[command(
     name = "glide-native",
     version = "0.6.0-preview",
-    about = "Project Glide: Ultra-fast pure-Rust computer-use agent"
+    about = "GlideForth: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -176,7 +178,7 @@ enum Commands {
         #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:8787")]
         http: Option<String>,
     },
-    /// Register Project Glide MCP server in Claude Code, Codex, Antigravity, Cursor, or OpenCode
+    /// Register GlideForth MCP server in Claude Code, Codex, Antigravity, Cursor, or OpenCode
     Connect {
         /// Target client: claude, codex, antigravity, cursor, opencode, or all
         #[arg(default_value = "all")]
@@ -191,7 +193,7 @@ enum Commands {
         #[arg(long)]
         out: String,
     },
-    /// Sign a built Windows installer offline with your Ed25519 key to produce `Glide-Native-Setup.exe.sig`
+    /// Sign a built Windows installer offline with your Ed25519 key to produce `GlideForth-Setup.exe.sig`
     SignRelease {
         /// Path to the offline PKCS#8 Ed25519 private key file
         #[arg(long)]
@@ -199,7 +201,7 @@ enum Commands {
         /// Exact GitHub release tag (e.g. `v3.0.0`)
         #[arg(long)]
         tag: String,
-        /// Path to the built installer (`target/release/Glide-Native-Setup.exe`)
+        /// Path to the built installer (`target/release/GlideForth-Setup.exe`)
         #[arg(long)]
         file: String,
         /// Optional output path for the `.sig` file (defaults to `<file>.sig`)
@@ -232,25 +234,6 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
-    #[cfg(windows)]
-    if matches!(&cli.command, None | Some(Commands::Gui { .. })) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            MessageBoxW, IDYES, MB_YESNO, MB_DEFBUTTON2, MB_ICONQUESTION,
-        };
-        let choice = unsafe {
-            MessageBoxW(None,
-                windows::core::w!("Allow this session to use the microphone and installed AI tools? Your configured provider may receive screen content and instructions. Use test data only. Do not enter API keys in this preview."),
-                windows::core::w!("Project Glide · Native preview"),
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION)
-        };
-        if choice != IDYES { return Ok(()); }
-        // Explorer creates a private console for console-subsystem executables.
-        // Keep CLI output and any terminal the user actually launched from.
-        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-        unsafe {
-            if GetConsoleProcessList(&mut [0; 2]) == 1 { let _ = FreeConsole(); }
-        }
-    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -900,7 +883,7 @@ async fn run_cli_task(
     };
 
     println!(
-        "=== Project Glide Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
+        "=== GlideForth Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
         cfg.provider.display_name(),
         cfg.model,
         cfg.reasoning_effort.label(),
@@ -1190,7 +1173,7 @@ async fn run_test_suite(
         );
     }
 
-    println!("\n=== Project Glide Test Suite Report ({}) ===", cfg.model);
+    println!("\n=== GlideForth Test Suite Report ({}) ===", cfg.model);
     let mut all_ok = true;
     for r in &results {
         if !r.passed {

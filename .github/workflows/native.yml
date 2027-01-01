@@ -32,6 +32,13 @@ jobs:
       - run: ./scripts/smoke.ps1
       - uses: actions/upload-artifact@v7
         with:
-          name: Glide-native-Windows-x64
-          path: native/dist/*
+          name: GlideForth-Windows-x64
+          path: |
+            native/dist/GlideForth-Setup.exe
+            native/dist/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GlideForth-UI-Previews
+          path: native/dist-previews/bar-*.png
           if-no-files-found: error

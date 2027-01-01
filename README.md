@@ -33,9 +33,11 @@ GlideForth replaces heavy IDE-style desktop automation windows with a sleek, dra
 No Rust installation is required.
 
 1. Open the latest green **Glide native preview** run on [GitHub Actions](https://github.com/rajnishkumar8/project-glide/actions/workflows/native.yml).
-2. Download the **Glide-native-Windows-x64** artifact and extract `Glide-Native-Setup.exe`.
-3. Optionally verify the checksum against `SHA256SUMS`.
-4. Run the installer (unsigned development preview).
+2. Download the **GlideForth-Windows-x64** artifact and extract `GlideForth-Setup.exe` and `SHA256SUMS`. Bar screenshots are available separately in **GlideForth-UI-Previews**.
+3. Run `Get-FileHash .\GlideForth-Setup.exe -Algorithm SHA256` in PowerShell and compare the result with `SHA256SUMS`.
+4. Run the installer. Drag the left emblem to position the bar. Double-click the emblem to reset it.
+
+**Windows SmartScreen** may show “Windows protected your PC” because previews are unsigned. Only if you trust the GitHub Actions build and the checksum matches, choose **More info → Run anyway**. We plan to sign releases with a Windows code-signing certificate through SignPath Foundation or a commercial provider. Signing identifies the publisher and helps build reputation, but warnings may still appear.
 
 ## Speed Modes
 

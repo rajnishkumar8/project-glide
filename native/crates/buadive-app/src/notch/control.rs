@@ -17,7 +17,7 @@ fn socket_path() -> Result<PathBuf> {
 pub fn control(action: &str) -> Result<()> {
     UnixDatagram::unbound()?
         .send_to(action.as_bytes(), socket_path()?)
-        .context("Start the Project Glide companion first")?;
+        .context("Start the GlideForth companion first")?;
     Ok(())
 }
 

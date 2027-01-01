@@ -460,6 +460,7 @@ fn workflow_deltas() {
 #[cfg(windows)]
 #[test]
 fn workflow_windows_control() -> Result<()> {
+    use std::os::windows::process::CommandExt;
     use std::{
         io::{BufRead, BufReader},
         process::{Command, Stdio},
@@ -486,6 +487,7 @@ fn workflow_windows_control() -> Result<()> {
     "#;
     let mut child = Fixture(
         Command::new("powershell.exe")
+            .creation_flags(0x0800_0000)
             .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
             .stdout(Stdio::piped())
             .spawn()?,

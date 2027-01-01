@@ -1,4 +1,4 @@
-//! Project Glide native OpenSky-inspired floating Settings & First-Run Onboarding panels.
+//! GlideForth native GlideForth-inspired floating Settings & First-Run Onboarding panels.
 //! Rendered purely via `tiny-skia` + `Inter` directly attached to the floating pill —
 //! zero bulky IDE sidebar window, zero "Open full settings" bounce, zero jargon.
 use super::*;
@@ -1527,7 +1527,7 @@ fn paint_pill(c: &mut Pixmap, tr: Transform, x: f32, y: f32, w: f32, h: f32, rgb
     }
 }
 
-/// Atmospheric twilight mountain onboarding wizard (Project Glide's own native artwork).
+/// Atmospheric twilight mountain onboarding wizard (GlideForth's own native artwork).
 #[allow(clippy::too_many_arguments)]
 fn paint_welcome(
     c: &mut Pixmap,

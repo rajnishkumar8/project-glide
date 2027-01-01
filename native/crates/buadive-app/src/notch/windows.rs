@@ -27,7 +27,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, GWL_EXSTYLE, HTCLIENT, HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDC_ARROW,
     IDC_HAND, IDC_SIZEALL, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MA_ACTIVATE,
     MA_NOACTIVATE, MF_SEPARATOR, MF_STRING, MSG, SC_MINIMIZE, SC_RESTORE, SM_CXSCREEN,
-    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED,
+    SWP_FRAMECHANGED,
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNOACTIVATE,
     TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, ULW_ALPHA,
     WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE,
@@ -110,24 +110,53 @@ pub(super) fn reset_position() {
     }
 }
 
-fn clamp_to_virtual_screen(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
-    let (vx, vy, vw, vh) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        )
+// Virtual desktop bounds include gaps between staggered monitors and taskbars.
+// Choose the work area under the handle, even when a monitor has been removed.
+fn clamp_to_work_area(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
-    if vw <= 0 || vh <= 0 {
-        return (x, y);
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: x + 18, y: y + 18 }, MONITOR_DEFAULTTONEAREST);
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return (x, y);
+        }
     }
-    let min_x = vx;
-    let max_x = (vx + vw - w.min(vw)).max(min_x);
-    let min_y = vy;
-    let max_y = (vy + vh - h.min(vh).max(40)).max(min_y);
-    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+    let area = info.rcWork;
+    (
+        x.clamp(area.left, (area.right - w).max(area.left)),
+        y.clamp(area.top, (area.bottom - h).max(area.top)),
+    )
 }
+
+fn over_emblem(st: &NotchWindowState, x: i32, y: i32) -> bool {
+    let scale = st.scale.max(0.5);
+    !st.expanded && x >= 0 && y >= 0 && (x as f32) < 38.0 * scale && (y as f32) < 44.0 * scale
+}
+
+// Explorer activates an inactive taskbar window on the first click instead of
+// sending SC_MINIMIZE. Only convert that activation when it came from a taskbar.
+fn pointer_on_taskbar() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetClassNameW, WindowFromPoint, GA_ROOT,
+    };
+    let mut pt = POINT::default();
+    let mut class = [0u16; 64];
+    unsafe {
+        if GetCursorPos(&mut pt).is_err() {
+            return false;
+        }
+        let root = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+        let len = GetClassNameW(root, &mut class);
+        matches!(String::from_utf16_lossy(&class[..len.max(0) as usize]).as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+    }
+}
+
 
 fn apply_exe_icons(hwnd: HWND) {
     unsafe {
@@ -218,6 +247,10 @@ thread_local! {
 }
 
 fn pointer_display() -> buadive_cursor::MonitorBinding {
+    if let Some((x, y)) = *CUSTOM_POS.lock() {
+        let (x, y) = clamp_to_work_area(x, y, IDLE_W, IDLE_H);
+        return buadive_cursor::MonitorBinding::from_physical_point(x + 18, y + 18);
+    }
     let (x, y) = if buadive_cursor::input::is_synthetic_pointer_active() {
         DISPLAY.get().map(|(left, top, _, _)| (left, top))
     } else {
@@ -263,7 +296,6 @@ fn check_pointer(hwnd: HWND) {
 }
 
 pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
-    let display = pointer_display();
     let (init_excl, init_taskbar, saved_pos) = {
         let c = shared.config.read();
         (c.exclude_from_capture, c.show_in_taskbar, c.bar_x.zip(c.bar_y))
@@ -271,8 +303,9 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     CAPTURE_EXCLUDED.store(init_excl, Ordering::Release);
     SHOW_TASKBAR.store(init_taskbar, Ordering::Release);
     *CUSTOM_POS.lock() = saved_pos;
+    let display = pointer_display();
     let (init_x, top) = saved_pos
-        .map(|(x, y)| clamp_to_virtual_screen(x, y, IDLE_W, IDLE_H))
+        .map(|(x, y)| clamp_to_work_area(x, y, IDLE_W, IDLE_H))
         .unwrap_or_else(|| panel_origin(display.monitor_rect, IDLE_W, 0));
 
     let hwnd = unsafe {
@@ -364,7 +397,6 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
         }
         let _ = KillTimer(hwnd, TIMER_KEEPALIVE_ID);
         let _ = KillTimer(hwnd, TIMER_POINTER_ID);
-        remove_tray_icon(hwnd);
         let _ = UnregisterHotKey(hwnd, ACTIVE_KEY.swap(0, Ordering::AcqRel));
         if LENS_KEY_ACTIVE.swap(false, Ordering::AcqRel) {
             let _ = UnregisterHotKey(hwnd, HOTKEY_LENS_ID);
@@ -549,6 +581,18 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(1)
         }
+        windows::Win32::UI::WindowsAndMessaging::WM_ACTIVATE => {
+            if wparam.0 & 0xffff != 0 && wparam.0 >> 16 == 0
+                && SHOW_TASKBAR.load(Ordering::Acquire)
+                && !unsafe { IsIconic(hwnd).as_bool() }
+                && !quick::is_typing() && pointer_on_taskbar()
+            {
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_SYSCOMMAND, WPARAM(SC_MINIMIZE as usize), LPARAM(0));
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_SYSCOMMAND => {
             let cmd = (wparam.0 & 0xFFF0) as u32;
             if cmd == SC_MINIMIZE {
@@ -681,7 +725,7 @@ unsafe extern "system" fn notch_wnd_proc(
                             d.dragging = true;
                         }
                         if d.dragging {
-                            let (nx, ny) = clamp_to_virtual_screen(
+                            let (nx, ny) = clamp_to_work_area(
                                 d.start_origin.0 + dx,
                                 d.start_origin.1 + dy,
                                 d.win_w,
@@ -755,10 +799,7 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDBLCLK => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let scale = state_slot().lock().as_ref().map_or(1.0, |st| st.scale.max(0.5));
-            let lx = x as f32 / scale;
-            let ly = y as f32 / scale;
-            if lx < 38.0 && ly < 44.0 {
+            if state_slot().lock().as_ref().is_some_and(|st| over_emblem(st, x, y)) {
                 if let Some(st) = state_slot().lock().as_ref() {
                     let mut cfg = st.shared.config.write();
                     cfg.bar_x = None;
@@ -773,14 +814,7 @@ unsafe extern "system" fn notch_wnd_proc(
         WM_LBUTTONDOWN => {
             let x = (lparam.0 & 0xFFFF) as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
-            let (is_drag_handle, expanded) = state_slot()
-                .lock()
-                .as_ref()
-                .map_or((false, false), |st| {
-                    let s = st.scale.max(0.5);
-                    (!st.expanded && (x as f32 / s) < 38.0 && (y as f32 / s) < 44.0, st.expanded)
-                });
-            if is_drag_handle && !expanded {
+            if state_slot().lock().as_ref().is_some_and(|st| over_emblem(st, x, y)) {
                 let mut cur = POINT::default();
                 let mut rect = windows::Win32::Foundation::RECT::default();
                 unsafe {
@@ -817,7 +851,7 @@ unsafe extern "system" fn notch_wnd_proc(
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
+        WM_LBUTTONUP | windows::Win32::UI::WindowsAndMessaging::WM_CAPTURECHANGED => {
             let ended_drag = {
                 let mut d = DRAG.lock();
                 if d.armed {
@@ -830,11 +864,13 @@ unsafe extern "system" fn notch_wnd_proc(
                 }
             };
             if let Some(was_dragging) = ended_drag {
-                unsafe {
-                    let _ = ReleaseCapture();
+                if msg == WM_LBUTTONUP {
+                    unsafe { let _ = ReleaseCapture(); }
                 }
                 if was_dragging {
-                    if let Some((nx, ny)) = *CUSTOM_POS.lock() {
+                    // Drop the mutex before presenting. The renderer reads CUSTOM_POS too.
+                    let position = *CUSTOM_POS.lock();
+                    if let Some((nx, ny)) = position {
                         if let Some(st) = state_slot().lock().as_mut() {
                             let mut cfg = st.shared.config.write();
                             cfg.bar_x = Some(nx);
@@ -889,10 +925,7 @@ unsafe extern "system" fn notch_wnd_proc(
                 let mut pt = POINT::default();
                 let over_handle = unsafe {
                     GetCursorPos(&mut pt).is_ok() && ScreenToClient(hwnd, &mut pt).as_bool()
-                } && state_slot().lock().as_ref().is_some_and(|st| {
-                    let s = st.scale.max(0.5);
-                    !st.expanded && (pt.x as f32 / s) < 38.0 && (pt.y as f32 / s) < 44.0
-                });
+                } && state_slot().lock().as_ref().is_some_and(|st| over_emblem(st, pt.x, pt.y));
                 if over_handle {
                     IDC_SIZEALL
                 } else if quick::is_open() || is_cursor_over_interactive(hwnd) {
@@ -936,6 +969,8 @@ unsafe extern "system" fn notch_wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            remove_tray_icon(hwnd);
+            NOTCH_HWND.store(0, Ordering::Release);
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -1034,11 +1069,15 @@ pub(super) fn present(hwnd: Window, frame: &Pixmap, scale: f32, floating: bool) 
 }
 
 fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, floating: bool) {
+    // Animation and provider events may still request frames while minimized.
+    if unsafe { IsIconic(hwnd).as_bool() } || !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return;
+    }
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
     let custom = *CUSTOM_POS.lock();
     let (screen_x, screen_y) = match custom {
-        Some((cx, cy)) => clamp_to_virtual_screen(cx, cy, w, h),
+        Some((cx, cy)) => clamp_to_work_area(cx, cy, w, h),
         None => DISPLAY
             .get()
             .map_or((screen_x, screen_y), |bounds| panel_origin(bounds, w, screen_y)),
@@ -1116,7 +1155,7 @@ fn present_layered(hwnd: HWND, screen_x: i32, screen_y: i32, pixmap: &Pixmap, fl
             0,
             0,
             0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
         );
         let _ = SelectObject(mem_dc, old);
         let _ = DeleteObject(hbmp);
