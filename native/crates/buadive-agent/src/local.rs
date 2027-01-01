@@ -713,9 +713,15 @@ fn instant_window_action(cmd: &str) -> Option<(&'static str, Value)> {
             target = s.trim();
         }
     }
-    for suffix in [" window", " app", " please"] {
-        if let Some(s) = target.strip_suffix(suffix) {
-            target = s.trim();
+    loop {
+        let before = target;
+        for suffix in [" window", " app", " please"] {
+            if let Some(s) = target.strip_suffix(suffix) {
+                target = s.trim();
+            }
+        }
+        if target == before {
+            break;
         }
     }
     if target.len() < 2
