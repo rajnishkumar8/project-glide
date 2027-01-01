@@ -1132,10 +1132,11 @@ fn paint_compact_notch(
     let alpha_f = ((t - 0.68) / 0.32).clamp(0.0, 1.0);
     if !answering {
         let sound = rows.listening && !rows.running && crate::workflows::status().is_none();
-        let alert = phase == CompactPhase::NetworkAlert || crate::workflows::status().is_some();
+        let progress = crate::workflows::progress();
+        let alert = phase == CompactPhase::NetworkAlert || progress.is_some();
         if alert || (!sound && phase == CompactPhase::StartingCli) {
             if let Some(font) = face_reg {
-                let label = if alert { primary_label } else { "Connecting…" };
+                let label = if alert { progress.as_deref().unwrap_or(primary_label) } else { "Connecting…" };
                 let label = truncate_head(label, font, 13.0 * scale, (lw - 98.0) * scale);
                 draw_text(&mut frame, font, &label, 13.0 * scale, (46.0 * scale) as i32,
                     ((cy + 5.0) * scale) as i32, (218, 232, 251));

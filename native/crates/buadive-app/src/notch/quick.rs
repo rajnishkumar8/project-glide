@@ -29,11 +29,24 @@ pub(super) const PAGE_MORE: usize = 10;
 pub(super) const PAGE_COMMANDS: usize = 11;
 pub(super) const PAGE_INSTRUCTIONS: usize = 12;
 pub(super) const PAGE_MODELS: usize = 13;
-pub(super) const PAGE_WELCOME_1: usize = 20;
-pub(super) const PAGE_WELCOME_2: usize = 21;
-pub(super) const PAGE_WELCOME_3: usize = 22;
+pub(super) const PAGE_WELCOME_1: usize = 40;
+pub(super) const PAGE_WELCOME_2: usize = 41;
+pub(super) const PAGE_WELCOME_3: usize = 42;
 
 const PANEL_TOP: f32 = 52.0;
+const MIC: usize = 20;
+const SPEECH: usize = 21;
+const LANGUAGE: usize = 22;
+const DESKTOP: usize = 23;
+const REVIEW: usize = 24;
+const RECORD: usize = 25;
+static FLOW_NAME: Mutex<String> = Mutex::new(String::new());
+static REVIEW_FLOW: Mutex<Option<(crate::workflows::SavedWorkflow, Vec<String>)>> = Mutex::new(None);
+static REVIEW_INDEX: AtomicUsize = AtomicUsize::new(0);
+static DEVICES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static MIC_STATUS: Mutex<String> = Mutex::new(String::new());
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
 const HEADER_H: f32 = 42.0;
 const ROW_H: f32 = 44.0;
 const PAD_X: f32 = 14.0;
@@ -240,7 +253,7 @@ pub(super) fn has_draft() -> bool {
 }
 
 fn editor(mode: u8) -> &'static Mutex<String> {
-    match mode { 2 => &INPUT_TEXT, 3..=5 => connections::field(mode), _ => &PROMPT }
+    match mode { 7 => &FLOW_NAME, 2 => &INPUT_TEXT, 3..=5 => connections::field(mode), _ => &PROMPT }
 }
 
 pub(super) fn open_settings() {
@@ -256,6 +269,7 @@ pub(super) fn close() {
 }
 
 pub(super) fn stop_typing() {
+    CAPTURING.store(false, Ordering::Release);
     TYPING_MODE.store(0, Ordering::Release);
 }
 
@@ -285,7 +299,10 @@ fn parent_page(page: usize) -> usize {
         ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
         FORM | KEYS | LOCAL | PAGE_SWITCH_AI => if SETUP.load(Ordering::Acquire) { PAGE_WELCOME_2 } else { ROUTES },
         UPDATES => PAGE_MORE,
-        PAGE_MORE_MODELS => PAGE_VOICE,
+        PAGE_MORE_MODELS => SPEECH,
+        MIC | SPEECH | LANGUAGE => PAGE_VOICE,
+        DESKTOP => PAGE_MORE,
+        REVIEW | RECORD => PAGE_WORKFLOWS,
         PAGE_COMMANDS | PAGE_INSTRUCTIONS => PAGE_MORE,
         PAGE_WELCOME_2 => PAGE_WELCOME_1,
         PAGE_WELCOME_3 => PAGE_WELCOME_2,
@@ -298,6 +315,7 @@ fn parent_page(page: usize) -> usize {
 /// Returns `true` if state changed and a repaint is needed.
 pub(super) fn handle_char(ch: char) -> bool {
     let mode = TYPING_MODE.load(Ordering::Acquire);
+    if CAPTURING.load(Ordering::Acquire) { return true; }
     if mode == 0 || ch.is_control() {
         return false;
     }
@@ -314,6 +332,33 @@ pub(super) fn handle_char(ch: char) -> bool {
 /// Returns `(handled, release_focus)`.
 pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
     let mode = TYPING_MODE.load(Ordering::Acquire);
+    if CAPTURING.load(Ordering::Acquire) {
+        if vk == 0x1B {
+            stop_typing();
+            return (true, true);
+        }
+        let key = match vk {
+            0x20 => "Space".to_owned(),
+            0x30..=0x39 | 0x41..=0x5a => (vk as u8 as char).to_string(),
+            0x70..=0x87 if vk != 0x7b => format!("F{}", vk - 0x70 + 1),
+            _ => return (true, false),
+        };
+        let mut parts = Vec::new();
+        for (code, name) in [(0x11,"Ctrl"), (0x12,"Alt"), (0x10,"Shift")] {
+            if unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(code) } < 0 {
+                parts.push(name);
+            }
+        }
+        if parts.is_empty() { return (true, false); }
+        parts.push(&key);
+        stop_typing();
+        save_shortcut(st, &parts.join("+"));
+        return (true, true);
+    }
+    if mode == 2 && vk == 0x0D {
+        if INPUT_TEXT.lock().len() < 320 { INPUT_TEXT.lock().push('\n'); }
+        return (true, false);
+    }
     if mode >= 3 && matches!(vk, 0x0D | 0x1B) {
         stop_typing();
         return (true, true);
@@ -374,9 +419,9 @@ pub(super) fn handle_key(vk: u32, st: &NotchWindowState) -> (bool, bool) {
 pub(super) fn update_hover(_x: f32, y: f32) -> bool {
     let prev = HOVER_IDX.load(Ordering::Acquire);
     let page = PAGE.load(Ordering::Acquire);
-    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL) && y >= PANEL_TOP + HEADER_H {
+    let next = if matches!(page, PAGE_ROOT | ROUTES | FORM | KEYS | UPDATES | LOCAL | PAGE_VOICE | MIC | LANGUAGE | DESKTOP) && y >= PANEL_TOP + HEADER_H {
         let idx = ((y - PANEL_TOP - HEADER_H) / ROW_H) as usize;
-        if idx < ROOT_ITEMS.len() { idx } else { usize::MAX }
+        if idx < 12 { idx } else { usize::MAX }
     } else {
         usize::MAX
     };
@@ -447,12 +492,13 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
         PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
         PAGE_MODELS => click_models(x, ry, st),
-        PAGE_VOICE => click_voice(x, ry, st),
+        PAGE_VOICE | LANGUAGE | MIC | DESKTOP => preference_click(page, (ry / ROW_H) as usize, st),
+        SPEECH => click_voice(x, ry, st),
         PAGE_MORE_MODELS => click_more_models(ry, st),
         PAGE_ASK_BEFORE => click_ask_before(ry, st),
         PAGE_ACCESS => click_access(ry, st),
         PAGE_SHORTCUT => click_shortcut(ry, st),
-        PAGE_WORKFLOWS => click_workflows(x, ry, st),
+        REVIEW | RECORD | PAGE_WORKFLOWS => click_workflows(page, x, ry, st),
         PAGE_MORE => click_more(ry, st),
         PAGE_COMMANDS => (true, false),
         PAGE_INSTRUCTIONS => {
@@ -943,69 +989,194 @@ fn click_ask_before(ry: f32, st: &NotchWindowState) -> (bool, bool) {
     (true, false)
 }
 
-fn click_shortcut(ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    if ry < 26.0 {
-        return (true, false);
+fn save_shortcut(st: &NotchWindowState, hotkey: &str) {
+    let prev = st.shared.config.read().hotkeys.toggle_notch.clone();
+    if hotkey == prev { return; }
+    if let Err(e) = rebind(&prev, hotkey) {
+        toast(format!("Shortcut busy · {e}"));
+        return;
     }
-    let idx = ((ry - 26.0) / 40.0) as usize;
-    if let Some(&(hotkey, label)) = SHORTCUT_PRESETS.get(idx) {
-        let mut cfg = st.shared.config.write();
-        let prev = cfg.hotkeys.toggle_notch.clone();
-        cfg.hotkeys.toggle_notch = hotkey.into();
-        let _ = cfg.save();
+    let mut cfg = st.shared.config.write();
+    cfg.hotkeys.toggle_notch = hotkey.into();
+    if cfg.save().is_err() {
+        cfg.hotkeys.toggle_notch = prev.clone();
         drop(cfg);
-        match rebind(&prev, hotkey) {
-            Ok(()) => toast(format!("Shortcut: {label}")),
-            Err(e) => toast(format!("Shortcut busy: {e}")),
+        let _ = rebind(hotkey, &prev);
+        toast("Could not save shortcut");
+    } else {
+        toast(format!("Shortcut saved · {hotkey}"));
+    }
+}
+
+fn click_shortcut(ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    stop_typing();
+    if (146.0..186.0).contains(&ry) {
+        CAPTURING.store(true, Ordering::Release);
+        TYPING_MODE.store(6, Ordering::Release);
+        return (true, true);
+    }
+    if ry >= 26.0 {
+        if let Some(&(hotkey, _)) = SHORTCUT_PRESETS.get(((ry - 26.) / 40.) as usize) {
+            save_shortcut(st, hotkey);
         }
     }
     (true, false)
 }
 
-fn click_workflows(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
-    if ry < 44.0 {
-        if crate::workflows::status().is_some() {
-            st.shared.hub.request_cancel();
-            toast("Stopped workflow");
-            return (true, false);
+fn preferences(page: usize, cfg: Option<&AppConfig>) -> Vec<(String, String)> {
+    let voice = cfg.map(|c| &c.voice);
+    let mic = voice.and_then(|v| v.input_device.clone()).unwrap_or_else(|| "System default".into());
+    let language = voice.map(|v| v.whisper_language.as_str()).unwrap_or("auto");
+    match page {
+        MIC => {
+            let mut rows = vec![
+                ("Test for 2 seconds".into(), "Audio stays on this computer".into()),
+                ("System default".into(), "Follow Windows input settings".into()),
+            ];
+            rows.extend(DEVICES.lock().iter().take(7).map(|name|
+                (name.clone(), if *name == mic { "Selected" } else { "Use microphone" }.into())));
+            rows
         }
-        let hub = st.shared.hub.clone();
-        let voice = st.shared.voice.clone();
-        let harness = st.shared.harness.clone();
-        let config = Arc::clone(&st.shared.config);
-        toast("Focus your app within 4s…");
-        st.shared.runtime.spawn(async move {
-            match crate::workflows::run_raw(&hub, &voice, &harness, &config, true, None).await {
-                Ok(msg) => toast(msg),
-                Err(e) => toast(format!("Workflow: {e}")),
-            }
-            wake();
-        });
-        return (true, false);
+        LANGUAGE => LANG_OPTIONS.iter().map(|(tag, label)|
+            (label.to_string(), if *tag == language { "Selected".into() } else { tag.to_string() })).collect(),
+        DESKTOP => vec![
+            ("Show in taskbar".into(), if cfg.is_some_and(|c| c.show_in_taskbar) { "Tray and taskbar" } else { "Tray only" }.into()),
+            ("Open at login".into(), if crate::startup::is_launch_at_startup_enabled() { "On" } else { "Off" }.into()),
+            ("Reset position".into(), "Move the bar to top center".into()),
+            ("Hide bar".into(), "Restore with shortcut or tray icon".into()),
+        ],
+        _ => vec![
+            ("Microphone".into(), mic),
+            ("Language".into(), language.into()),
+            ("Speech recognition".into(), if INSTALLING.load(Ordering::Acquire) {
+                format!("Downloading · {}%", INSTALL_PCT.load(Ordering::Acquire))
+            } else { "Handy, Whisper and other local models".into() }),
+            ("Listen at launch".into(), if voice.is_some_and(|v| v.always_listening) { "On" } else { "Off" }.into()),
+            ("Live conversation".into(), "Google receives audio · text replies".into()),
+            ("Local voice input".into(), if voice.is_some_and(|v| v.enabled) { "Enabled" } else { "Off" }.into()),
+        ],
     }
-    let items = crate::workflows::list_workflows();
-    let idx = ((ry - 48.0) / 42.0) as usize;
-    if let Some(wf) = items.get(idx) {
-        if x >= PANEL_W - 42.0 {
-            let _ = crate::workflows::delete_workflow(&wf.path);
-            toast("Workflow removed");
-        } else {
-            let hub = st.shared.hub.clone();
-            let voice = st.shared.voice.clone();
-            let harness = st.shared.harness.clone();
-            let config = Arc::clone(&st.shared.config);
-            let path = wf.path.clone();
-            toast("Focus target app within 4s…");
-            st.shared.runtime.spawn(async move {
-                match crate::workflows::run_raw(&hub, &voice, &harness, &config, false, Some(path)).await {
-                    Ok(msg) => toast(msg),
-                    Err(e) => toast(format!("Replay: {e}")),
-                }
+}
+
+fn preference_click(page: usize, index: usize, st: &NotchWindowState) -> (bool, bool) {
+    match (page,index) {
+        (PAGE_VOICE,0) => {
+            PAGE.store(MIC, Ordering::Release);
+            st.shared.runtime.spawn_blocking(|| {
+                *DEVICES.lock() = buadive_voice::list_input_devices();
                 wake();
             });
         }
+        (PAGE_VOICE,1) => PAGE.store(LANGUAGE, Ordering::Release),
+        (PAGE_VOICE,2) => PAGE.store(SPEECH, Ordering::Release),
+        (PAGE_VOICE,3) => {
+            let mut cfg = st.shared.config.write();
+            cfg.voice.always_listening = !cfg.voice.always_listening;
+            let _ = cfg.save();
+        }
+        (PAGE_VOICE,4) => PAGE.store(LIVE, Ordering::Release),
+        (PAGE_VOICE,5) => return click_access(0.,st),
+        (MIC,0) => {
+            let device = st.shared.config.read().voice.input_device.clone();
+            *MIC_STATUS.lock() = "Speak now…".into();
+            st.shared.runtime.spawn_blocking(move || {
+                *MIC_STATUS.lock() = match buadive_voice::capture::probe_selected_microphone(device.as_deref(),2000) {
+                    Ok(report) => format!("Peak level · {}", report.split("peak_rms=").nth(1)
+                        .and_then(|s| s.split_whitespace().next()).unwrap_or("unknown")),
+                    Err(_) => "Check device and microphone access".into(),
+                };
+                wake();
+            });
+        }
+        (MIC,1..=8) => {
+            let name = if index == 1 { None } else { DEVICES.lock().get(index-2).cloned() };
+            let mut cfg = st.shared.config.write();
+            cfg.voice.input_device = name.clone();
+            let _ = cfg.save();
+            st.shared.voice.set_input_device(name);
+            toast("Microphone selected");
+        }
+        (LANGUAGE,_) => if let Some((tag,_)) = LANG_OPTIONS.get(index) {
+            let mut cfg = st.shared.config.write();
+            cfg.voice.whisper_language = (*tag).into();
+            let _ = cfg.save();
+            st.shared.voice.reload(cfg.voice.clone());
+            PAGE.store(PAGE_VOICE, Ordering::Release);
+        }
+        (DESKTOP,0) => return click_access(88.,st),
+        (DESKTOP,1) => {
+            if crate::startup::set_launch_at_startup(!crate::startup::is_launch_at_startup_enabled()).is_err() {
+                toast("Windows could not save the login setting");
+            }
+        }
+        (DESKTOP,2) => {
+            let mut cfg = st.shared.config.write();
+            cfg.bar_x = None;
+            cfg.bar_y = None;
+            let _ = cfg.save();
+            drop(cfg);
+            platform::reset_position();
+        }
+        (DESKTOP,3) => return click_access(132.,st),
+        _ => {}
     }
-    (true, false)
+    (true,false)
+}
+
+fn click_workflows(page: usize, x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
+    let (path, name) = match page {
+        PAGE_WORKFLOWS if ry < 44. => {
+            FLOW_NAME.lock().clear();
+            PAGE.store(RECORD, Ordering::Release);
+            return (true, false);
+        }
+        PAGE_WORKFLOWS => {
+            let index = ((ry - 52.) / 42.) as usize;
+            if ry >= 52. && index < 4 {
+                if let Some(flow) = crate::workflows::list_workflows().get(index) {
+                    if let Ok(steps) = crate::workflows::preview_steps(&flow.path) {
+                        REVIEW_INDEX.store(0, Ordering::Release);
+                        *REVIEW_FLOW.lock() = Some((flow.clone(), steps));
+                        PAGE.store(REVIEW, Ordering::Release);
+                    }
+                }
+            }
+            return (true, false);
+        }
+        RECORD if ry < 48. => {
+            TYPING_MODE.store(7, Ordering::Release);
+            return (true, true);
+        }
+        RECORD if (100.0..145.0).contains(&ry) => (None, Some(FLOW_NAME.lock().clone())),
+        REVIEW => {
+            let review = REVIEW_FLOW.lock();
+            let Some((flow,steps)) = review.as_ref() else { return (true,false) };
+            if (46.0..108.0).contains(&ry) {
+                let current = REVIEW_INDEX.load(Ordering::Acquire);
+                let next = if x < PANEL_W / 2. { current.saturating_sub(1) } else { (current+1).min(steps.len()-1) };
+                REVIEW_INDEX.store(next, Ordering::Release);
+                return (true,false);
+            }
+            if (162.0..198.0).contains(&ry) {
+                if crate::workflows::delete_workflow(&flow.path).is_ok() {
+                    PAGE.store(PAGE_WORKFLOWS, Ordering::Release);
+                }
+                return (true,false);
+            }
+            if !(116.0..158.0).contains(&ry) { return (true,false); }
+            (Some(flow.path.clone()),None)
+        }
+        _ => return (true,false),
+    };
+    close();
+    let shared = Arc::clone(&st.shared);
+    st.shared.runtime.spawn(async move {
+        let result = crate::workflows::run_raw(&shared.hub, &shared.voice, &shared.harness,
+            &shared.config, path.is_none(), path, name).await;
+        toast(result.unwrap_or_else(|e| format!("Workflow · {e}")));
+        wake();
+    });
+    (true,false)
 }
 
 fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
@@ -1034,6 +1205,7 @@ fn click_more(ry: f32, st: &NotchWindowState) -> (bool, bool) {
             PAGE.store(PAGE_WELCOME_1, Ordering::Release);
         }
         5 => PAGE.store(UPDATES, Ordering::Release),
+        7 => PAGE.store(DESKTOP, Ordering::Release),
         6 => {
             st.shared.quit.store(true, Ordering::SeqCst);
         }
@@ -1069,16 +1241,19 @@ fn panel_height(page: usize) -> f32 {
         ROUTES | KEYS | FORM | LOCAL | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
         LIVE => HEADER_H + 118.0,
         PAGE_SWITCH_AI | PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
-        PAGE_VOICE => HEADER_H + 362.0,
+        PAGE_VOICE | LANGUAGE | MIC | DESKTOP => HEADER_H + preferences(page, None).len() as f32 * ROW_H + 28.0,
+        SPEECH => HEADER_H + 362.0,
         PAGE_MORE_MODELS => HEADER_H + ROW_H * 5.0 + 14.0,
         PAGE_ASK_BEFORE => HEADER_H + 54.0 * 3.0 + 20.0,
         PAGE_ACCESS => HEADER_H + 272.0,
-        PAGE_SHORTCUT => HEADER_H + 170.0,
+        PAGE_SHORTCUT => HEADER_H + 218.0,
+        RECORD => HEADER_H + 155.,
+        REVIEW => HEADER_H + 204.,
         PAGE_WORKFLOWS => {
             let count = crate::workflows::list_workflows().len().min(4);
             HEADER_H + 58.0 + (count.max(1) as f32) * 42.0 + 16.0
         }
-        PAGE_MORE => HEADER_H + ROW_H * 7.0 + 18.0,
+        PAGE_MORE => HEADER_H + ROW_H * 8.0 + 18.0,
         PAGE_COMMANDS => HEADER_H + 240.0,
         PAGE_INSTRUCTIONS => HEADER_H + 160.0,
         PAGE_WELCOME_1 | PAGE_WELCOME_2 | PAGE_WELCOME_3 => 272.0,
@@ -1131,11 +1306,17 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         PAGE_YOUR_AI => "‹  Your AI",
         PAGE_SWITCH_AI => "‹  Connected apps",
         PAGE_MODELS => "‹  Choose model",
-        PAGE_VOICE => "‹  Voice and language",
+        PAGE_VOICE => "‹  Voice",
+        SPEECH => "‹  Speech recognition",
+        LANGUAGE => "‹  Language",
+        MIC => "‹  Microphone",
+        DESKTOP => "‹  Desktop behavior",
         PAGE_MORE_MODELS => "‹  More language packs",
         PAGE_ASK_BEFORE => "‹  Ask before",
         PAGE_ACCESS => "‹  Access and privacy",
         PAGE_SHORTCUT => "‹  Shortcuts",
+        RECORD => "‹  Record a workflow",
+        REVIEW => "‹  Review workflow",
         PAGE_WORKFLOWS => "‹  Workflows",
         PAGE_MORE => "‹  More",
         PAGE_COMMANDS => "‹  What you can say",
@@ -1325,7 +1506,19 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
             draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
         }
-        PAGE_VOICE => {
+        PAGE_VOICE | LANGUAGE | MIC | DESKTOP => {
+            for (i,(label, value)) in preferences(page, Some(cfg)).iter().enumerate() {
+                let y = body_y + ROW_H * i as f32;
+                if hover == i {
+                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (40,78,136,210));
+                }
+                draw_lbl(&mut canvas, label, PAD_X, y+17., 13., true, (239,246,255));
+                draw_lbl(&mut canvas, value, PAD_X, y+34., 12., false, (177,205,235));
+            }
+            let foot = if page == MIC { MIC_STATUS.lock().clone() } else { current_toast().unwrap_or_default() };
+            draw_lbl(&mut canvas, &foot, PAD_X, height-11., 11., false, (148,218,251));
+        }
+        SPEECH => {
             let rt_ok = crate::install::voice_runtime_ready(&cfg.voice);
             let handy = SpeechModel::ParakeetTdt.installed_path();
             let banner_rgb = if handy.is_some() && rt_ok {
@@ -1492,12 +1685,35 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                     draw_lbl(&mut canvas, "✓", width - 36.0, y + 21.0, 12.5, true, (244, 250, 255));
                 }
             }
-            draw_lbl(&mut canvas, "Esc always cancels active actions.", PAD_X, height - 10.0, 9.8, false, (140, 172, 212));
+            let hint = if CAPTURING.load(Ordering::Acquire) { "Press a shortcut · Esc to cancel".into() }
+                else { format!("Change · {}",cfg.hotkeys.toggle_notch) };
+            draw_lbl(&mut canvas, &hint, PAD_X, body_y + 169., 13., true, (135,210,255));
+            draw_lbl(&mut canvas, &current_toast().unwrap_or_else(|| "Esc stops an active task".into()), PAD_X, height - 12., 11.5, false, (176,201,232));
+        }
+        RECORD => {
+            let label = FLOW_NAME.lock().clone();
+            draw_lbl(&mut canvas, "Workflow name", PAD_X, body_y + 14., 12., true, (235,244,255));
+            draw_lbl(&mut canvas, if label.is_empty() { "Optional · click to type" } else { &label }, PAD_X, body_y + 36., 13., false, (165,210,255));
+            draw_lbl(&mut canvas, "Switch to the target app within 4 seconds.", PAD_X, body_y + 68., 12., false, (211,229,255));
+            draw_lbl(&mut canvas, "Record control changes for 15 s · Esc cancels", PAD_X, body_y + 88., 12., false, (211,229,255));
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 100., width-28., 42., (46,96,224,255));
+            draw_lbl(&mut canvas, "Start countdown", PAD_X+12., body_y + 126., 14., true, (255,255,255));
+        }
+        REVIEW => {
+            if let Some((flow,steps)) = REVIEW_FLOW.lock().as_ref() {
+                let i = REVIEW_INDEX.load(Ordering::Acquire).min(steps.len()-1);
+                draw_lbl(&mut canvas, &flow.label, PAD_X, body_y + 16., 13., true, (240,245,255));
+                draw_lbl(&mut canvas, &flow.process, PAD_X, body_y + 35., 12., false, (170,210,244));
+                draw_lbl(&mut canvas, &steps[i], PAD_X, body_y + 63., 13., true, (220,240,255));
+                draw_lbl(&mut canvas, &format!("‹ Previous         {} / {}         Next ›", i+1,steps.len()), PAD_X, body_y + 93., 13., true, (158,205,255));
+                draw_lbl(&mut canvas, "Replay · focus the app within 4 s", PAD_X, body_y + 141., 13., true, (143,224,207));
+                draw_lbl(&mut canvas, "Delete workflow", PAD_X, body_y + 184., 13., true, (250,159,152));
+            }
         }
         PAGE_WORKFLOWS => {
             let status = crate::workflows::status();
             paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 8.0, width - PAD_X * 2.0, 34.0, if status.is_some() { (194, 56, 68, 255) } else { (44, 108, 206, 240) });
-            draw_lbl(&mut canvas, status.unwrap_or("Record changes (15s · named workflow)"), PAD_X + 12.0, body_y + 29.0, 11.5, true, (255, 255, 255));
+            draw_lbl(&mut canvas, status.unwrap_or("Record a workflow"), PAD_X + 12.0, body_y + 29.0, 11.5, true, (255, 255, 255));
             let list = crate::workflows::list_workflows();
             if list.is_empty() {
                 draw_lbl(&mut canvas, "No saved workflows yet.", PAD_X, body_y + 72.0, 11.2, false, (162, 190, 224));
@@ -1505,8 +1721,8 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 for (i, wf) in list.iter().take(4).enumerate() {
                     let y = body_y + 52.0 + i as f32 * 42.0;
                     draw_lbl(&mut canvas, &wf.label, PAD_X, y + 17.0, 11.5, true, (238, 245, 255));
-                    draw_lbl(&mut canvas, &format!("{} steps · tap to replay", wf.steps), PAD_X, y + 32.0, 9.8, false, (162, 190, 224));
-                    draw_lbl(&mut canvas, "×", width - 26.0, y + 23.0, 14.0, true, (210, 160, 168));
+                    draw_lbl(&mut canvas, &format!("{} steps · review before replay", wf.steps), PAD_X, y + 32.0, 9.8, false, (162, 190, 224));
+                    draw_lbl(&mut canvas, "›", width - 26.0, y + 23.0, 14.0, true, (210, 160, 168));
                 }
             }
         }
@@ -1520,6 +1736,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("Run welcome setup again", "Re-open onboarding cards"),
                 ("Updates", "GlideForth · 0.6.0 preview"),
                 ("Quit GlideForth", "Exit tray & floating bar"),
+                ("Desktop behavior", "Taskbar, login and position"),
             ];
             for (i, (label, sub)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
@@ -1552,7 +1769,10 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             } else {
                 cfg.custom_instructions.clone()
             };
-            draw_lbl(&mut canvas, &val, PAD_X + 10.0, body_y + 38.0, 11.0, false, (224, 236, 252));
+            let lines = wrap_text_lines(&val, Some(regular), 12.0 * scale, (width - 52.) * scale, 4);
+            for (i, line) in lines.iter().enumerate() {
+                draw_lbl(&mut canvas, line, PAD_X + 10., body_y + 32. + i as f32 * 18., 12., false, (224,236,252));
+            }
             paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + body_y + 110.0, width - PAD_X * 2.0, 34.0, (40, 84, 245, 255));
             draw_lbl(&mut canvas, "Save instructions", PAD_X + 16.0, body_y + 131.0, 12.0, true, (255, 255, 255));
         }
@@ -1699,11 +1919,16 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("switch-ai", PAGE_SWITCH_AI),
         ("models", PAGE_MODELS),
         ("voice", PAGE_VOICE),
+        ("speech", SPEECH),
+        ("microphone", MIC),
+        ("language", LANGUAGE),
+        ("desktop", DESKTOP),
         ("more-models", PAGE_MORE_MODELS),
         ("ask-before", PAGE_ASK_BEFORE),
         ("access", PAGE_ACCESS),
         ("shortcut", PAGE_SHORTCUT),
         ("workflows", PAGE_WORKFLOWS),
+        ("record", RECORD),
         ("more", PAGE_MORE),
         ("commands", PAGE_COMMANDS),
         ("instructions", PAGE_INSTRUCTIONS),

@@ -14,6 +14,31 @@ use std::{
 };
 use tokio::time::sleep;
 
+static COUNTDOWN: AtomicU8 = AtomicU8::new(0);
+static STEP: AtomicU8 = AtomicU8::new(0);
+
+pub fn progress() -> Option<String> {
+    let label = status()?;
+    let step = STEP.load(Ordering::Acquire);
+    Some(if step > 0 { format!("{label} · step {step}") }
+        else { format!("{label} · {} s", COUNTDOWN.load(Ordering::Acquire)) })
+}
+
+pub fn preview_steps(path: &Path) -> Result<Vec<String>> {
+    ensure!(std::fs::metadata(path)?.len() < 65536);
+    let flow: Workflow = serde_json::from_slice(&std::fs::read(path)?)?;
+    ensure!(flow.version == 1 && (1..=32).contains(&flow.steps.len()));
+    Ok(flow.steps.iter().map(|step| {
+        let verb = match step.after {
+            State::Checked(true) => "Check",
+            State::Checked(false) => "Uncheck",
+            State::Selected(true) => "Select",
+            State::Selected(false) => "Deselect",
+        };
+        format!("{verb} {}", step.target.name)
+    }).collect())
+}
+
 static MODE: AtomicU8 = AtomicU8::new(0);
 
 pub fn status() -> Option<&'static str> {
@@ -28,6 +53,7 @@ pub fn status() -> Option<&'static str> {
 struct Session;
 impl Drop for Session {
     fn drop(&mut self) {
+        STEP.store(0, Ordering::Release);
         MODE.store(0, Ordering::Release);
         crate::notch::wake();
     }
@@ -230,6 +256,7 @@ pub async fn run_path(d: &AppDeps, record: bool, selected_path: Option<PathBuf>)
         &d.config,
         record,
         selected_path,
+        None,
     )
     .await
 }
@@ -290,6 +317,7 @@ pub async fn run_raw(
     config: &parking_lot::RwLock<buadive_core::AppConfig>,
     record: bool,
     selected_path: Option<PathBuf>,
+    name: Option<String>,
 ) -> Result<String> {
     let epoch = hub.cancel_epoch();
     guard_raw(hub, voice, harness, config, epoch)?;
@@ -301,7 +329,8 @@ pub async fn run_raw(
     let _session = Session;
     crate::notch::wake();
     let uia = UiaEngine::start()?;
-    for _ in 0..40 {
+    for remaining in (1u8..=40).rev() {
+        COUNTDOWN.store(remaining.div_ceil(10), Ordering::Release);
         sleep(Duration::from_millis(100)).await;
         guard_raw(hub, voice, harness, config, epoch)?;
     }
@@ -321,10 +350,14 @@ pub async fn run_raw(
             class: initial.window.class_name.clone(),
             steps: vec![],
         };
+        if let Some(label) = name.filter(|text| !text.trim().is_empty()) {
+            flow.label = label.trim().chars().take(60).collect();
+        }
         let mut prev = controls(&initial);
         let mut skipped_bursts = 0usize;
         let end = tokio::time::Instant::now() + Duration::from_secs(15);
         while tokio::time::Instant::now() < end {
+            COUNTDOWN.store(end.saturating_duration_since(tokio::time::Instant::now()).as_secs() as u8 + 1, Ordering::Release);
             sleep(Duration::from_millis(250)).await;
             guard_raw(hub, voice, harness, config, epoch)?;
             // Tolerate brief focus switches (e.g. notification toast) instead of losing everything.
@@ -370,7 +403,8 @@ pub async fn run_raw(
         flow.process == initial.window.process_name && flow.class == initial.window.class_name,
         "This workflow belongs to a different app"
     );
-    for step in &flow.steps {
+    for (number, step) in flow.steps.iter().enumerate() {
+        STEP.store((number + 1) as u8, Ordering::Release);
         let description = match step.after {
             State::Checked(goal) => format!("Turn {} {}", step.target.name, if goal { "on" } else { "off" }),
             State::Selected(true) => format!("Select {}", step.target.name),
@@ -418,7 +452,7 @@ pub async fn run_raw(
                 break;
             }
         }
-        ensure!(verified, "Change could not be verified");
+        ensure!(verified, "Step {} could not be verified", number + 1);
     }
     Ok(format!("Verified {} workflow steps", flow.steps.len()))
 }

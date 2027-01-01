@@ -1483,11 +1483,12 @@ fn is_filler_noise(text: &str) -> bool {
 /// Live diagnostic probe for `buadive test-mic`: opens default WASAPI input, records `duration_ms`,
 /// resamples to 16 kHz, and reports device info, sample count, ambient/peak RMS, and Silero neural VAD probabilities.
 pub fn probe_microphone(duration_ms: u64) -> Result<String> {
+    probe_selected_microphone(None, duration_ms)
+}
+
+pub fn probe_selected_microphone(name: Option<&str>, duration_ms: u64) -> Result<String> {
     let cfg = buadive_core::VoiceConfig::default();
-    let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| anyhow!("no default microphone found"))?;
+    let device = select_input_device(name)?;
     let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
     let (stream_cfg, sample_fmt) = open_default_input_config(&device)?;
     let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(256);
