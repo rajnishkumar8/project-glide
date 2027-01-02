@@ -1479,6 +1479,7 @@ fn speech_preview_never_starts_a_fragment_or_drops_a_correction() {
     #[cfg(windows)]
     assert!(matches!(s.preview_speech("Wait").0, SteerDecision::Hold { .. }));
     assert!(is_filler_noise("Thank you."));
+    assert!(is_filler_noise("Thank you. Thank you. Thank you."));
     assert!(is_filler_noise("THANKS for watching!"));
     assert!(!is_filler_noise("Thank you, open a new workbook"));
     assert!(!is_filler_noise("Type thank you"));
@@ -1506,7 +1507,9 @@ fn is_filler_noise(text: &str) -> bool {
     let normalized = text.split_whitespace()
         .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()))
         .filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    matches!(normalized.as_str(), "thank you" | "thanks" | "thanks for watching" | "thank you for watching")
+    let repeated = normalized.trim_start_matches("thank you ").trim();
+    matches!(repeated, "thank you" | "thanks")
+        || matches!(normalized.as_str(), "thank you" | "thanks" | "thanks for watching" | "thank you for watching")
         || !crate::steerer::has_actionable_text(text)
 }
 

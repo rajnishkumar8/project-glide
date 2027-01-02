@@ -342,6 +342,102 @@ fn switch_target_action(
     Some(("switch_tab", Value::Object(payload)))
 }
 
+#[cfg(windows)]
+fn browser_name(name: &str) -> Option<&'static str> {
+    match name.trim_start_matches("the ").trim_end_matches(" browser") {
+        "microsoft edge" | "edge" => Some("msedge.exe"),
+        "google chrome" | "chrome" => Some("chrome.exe"),
+        "mozilla firefox" | "firefox" => Some("firefox.exe"),
+        _ => None,
+    }
+}
+
+// These targets have to be resolved before generic "switch to <title>"
+// and before the default-browser fallback strips the location qualifier.
+#[cfg(windows)]
+fn desktop_shortcut(cmd: &str) -> Option<(&'static str, Value)> {
+    let cmd = cmd.strip_prefix("i said ").unwrap_or(cmd).trim_end_matches(" please");
+    let shortcut = |keys: &str, target: &str| ("hotkey", json!({"keys":keys,"desktop_scope":target}));
+    if let Some(name) = cmd.strip_prefix("open ").or_else(|| cmd.strip_prefix("launch "))
+        .or_else(|| cmd.strip_prefix("start "))
+    {
+        let name = name.strip_prefix("the ").unwrap_or(name);
+        let app = name.strip_suffix(" app").or_else(|| name.strip_suffix(" application")).unwrap_or(name);
+        if let Some(browser) = browser_name(app) {
+            return Some(("open_app", json!({"app":browser.trim_end_matches(".exe")})));
+        }
+        if app != name && let Some(alias) = known_desktop_app(app) {
+            return Some(("open_app", json!({"app":alias})));
+        }
+        for suffix in [" over here", " here", " in this browser", " in the current browser"] {
+            if let Some(site) = name.strip_suffix(suffix) {
+                return Some(("open_url", json!({"url":known_site_url(site)?,"desktop_scope":"browser"})));
+            }
+        }
+        if let Some((site, browser)) = name.rsplit_once(" in ").or_else(|| name.rsplit_once(" on ")) {
+            return Some(("open_url", json!({"url":known_site_url(site)?,"desktop_scope":browser_name(browser)?})));
+        }
+    }
+    if let Some(target) = cmd.strip_prefix("close ") {
+        if matches!(target, "this active window" | "the active window" | "active window" | "this window" | "this app") {
+            return Some(shortcut("alt+f4", "window"));
+        }
+        let target = target.strip_prefix("this ").or_else(|| target.strip_prefix("the ")).unwrap_or(target);
+        if matches!(target, "tab" | "active tab" | "current tab" | "browser tab") {
+            return Some(shortcut("ctrl+w", "browser"));
+        }
+        if let Some(browser) = target.strip_suffix(" tab") {
+            return Some(shortcut("ctrl+w", browser_name(browser)?));
+        }
+    }
+    if matches!(cmd, "active tab close it" | "active tab, close it") {
+        return Some(shortcut("ctrl+w", "browser"));
+    }
+    let target = ["go to ", "switch to ", "select ", "jump to "].iter()
+        .find_map(|prefix| cmd.strip_prefix(prefix)).unwrap_or(cmd);
+    let target = target.strip_prefix("the ").unwrap_or(target);
+    let number = target.strip_prefix("tab number ").or_else(|| target.strip_prefix("tab "))
+        .or_else(|| target.strip_suffix(" tab"))?;
+    let keys = match number {
+        "first" | "one" | "1" | "1st" => "ctrl+1",
+        "second" | "two" | "2" | "2nd" => "ctrl+2",
+        "third" | "three" | "3" | "3rd" => "ctrl+3",
+        "fourth" | "four" | "4" | "4th" => "ctrl+4",
+        "fifth" | "five" | "5" | "5th" => "ctrl+5",
+        "sixth" | "six" | "6" | "6th" => "ctrl+6",
+        "seventh" | "seven" | "7" | "7th" => "ctrl+7",
+        "eighth" | "eight" | "8" | "8th" => "ctrl+8",
+        "last" => "ctrl+9",
+        "next" => "ctrl+tab",
+        "previous" | "prev" => "ctrl+shift+tab",
+        _ => return None,
+    };
+    Some(shortcut(keys, "browser"))
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_final_offline_commands() {
+    for (phrase, field, value) in [
+        ("Okay now open Paint app.", "app", "paint"),
+        ("Open Microsoft Edge", "app", "msedge"),
+        ("Open LinkedIn over here", "desktop_scope", "browser"),
+        ("Open LinkedIn in Microsoft Edge", "desktop_scope", "msedge.exe"),
+        ("Close this Chrome browser tab", "desktop_scope", "chrome.exe"),
+        ("Close this active window", "keys", "alt+f4"),
+        ("I said active tab close it", "keys", "ctrl+w"),
+        ("Go to tab three", "keys", "ctrl+3"),
+        ("Switch to the second tab", "keys", "ctrl+2"),
+        ("Go to the last tab", "keys", "ctrl+9"),
+    ] {
+        let (_, args) = launch_with_catalog_state(phrase, true, None).unwrap_or_else(|| panic!("{phrase}"));
+        assert_eq!(args[field], value, "{phrase}");
+    }
+    for phrase in ["tab nine", "go to home tab", "close this chrome tab and send", "don't close this tab"] {
+        assert!(desktop_shortcut(phrase).is_none());
+    }
+}
+
 pub fn launch_with_catalog_state(
     goal: &str,
     is_final: bool,
@@ -363,6 +459,10 @@ pub fn launch_with_catalog_state(
     #[cfg(target_os = "linux")]
     if let Some(args) = desktop_command(&cmd) {
         return is_final.then_some(("window_control", args));
+    }
+    #[cfg(windows)]
+    if is_final && let Some(action) = desktop_shortcut(&cmd) {
+        return Some(action);
     }
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);

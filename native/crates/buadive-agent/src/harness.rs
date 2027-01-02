@@ -2050,6 +2050,13 @@ impl AgentHarness {
                             self.live_status.write().action_flash = None;
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                 "Local action failed", e.to_string()).with_duration(local_started.elapsed().as_millis() as u64));
+                            // Never let a planner retry a target mismatch against another app.
+                            if args.get("desktop_scope").is_some() || (offline_direct_only && tool == "open_app") {
+                                final_summary = format!("Could not complete this command. {e}");
+                                final_success = false;
+                                verification_state = VerificationState::Blocked;
+                                break 'planning;
+                            }
                             last_snap = self.executor.uia.snapshot_foreground(90).await.ok();
                             if last_snap.is_some() { exec_gate.note_dom_refreshed(); }
                         }

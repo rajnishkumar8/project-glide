@@ -160,6 +160,15 @@ impl AppCatalog {
         Ok(format!("Opened URL {}", normalized))
     }
 
+    #[cfg(windows)]
+    pub fn open_in_browser(browser: &str, url: &str) -> Result<String> {
+        anyhow::ensure!(matches!(browser, "msedge.exe" | "chrome.exe" | "firefox.exe"), "Unsupported browser");
+        anyhow::ensure!(url.starts_with("https://") && !url.chars().any(|c| c.is_control()
+            || c.is_whitespace() || matches!(c, '"' | '\\')), "Invalid browser URL");
+        shell_execute(browser, Some(&format!("\"{url}\"")))?;
+        Ok(format!("Sent URL to {browser}"))
+    }
+
     /// Launches a fresh incognito / private browser window directly to `url` (Chrome `--incognito`,
     /// Edge `--inprivate`, or Firefox `-private-window`) — ideal for clean sessions or daily web
     /// games already completed in the user's primary browser.

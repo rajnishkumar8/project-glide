@@ -284,7 +284,7 @@ impl ToolExecutor {
         let frame_follows_keys = false;
         // Preserve the established UIA / AX pointer policies on Windows and macOS.
         let linux_independent = cfg!(target_os = "linux") && cfg.pointer_independent_mode;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(windows, target_os = "linux"))]
         let check_cancel = || -> Result<()> {
             anyhow::ensure!(!cancel_hub.as_ref().is_some_and(|hub| hub.is_cancelled()), "Cancelled by user");
             Ok(())
@@ -448,7 +448,11 @@ impl ToolExecutor {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
-                let reused_tab = if !incognito {
+                #[cfg(windows)]
+                let scoped = args.get("desktop_scope").and_then(Value::as_str);
+                #[cfg(not(windows))]
+                let scoped: Option<&str> = None;
+                let reused_tab = if !incognito && scoped.is_none() {
                     if let Some(site_key) = reusable_tab_query_for_url(url, args) {
                         self.try_activate_existing_tab(&site_key, Some(url)).await
                     } else {
@@ -472,7 +476,25 @@ impl ToolExecutor {
                     } else {
                         format!("Opening {}", short_label(url, 26))
                     };
-                    output = if incognito {
+                    output = if let Some(scope) = scoped {
+                        #[cfg(windows)]
+                        {
+                            anyhow::ensure!(!incognito, "Private browsing requires a separate command");
+                            let live = self.uia.foreground_window_info().await?;
+                            let process = live.process_name.to_ascii_lowercase();
+                            let browser = if scope == "browser" {
+                                anyhow::ensure!((window == 0 || window == live.hwnd)
+                                    && !cfg.is_app_excluded(&live.process_name, &live.title),
+                                    "Browser changed or is excluded. No page opened.");
+                                process.as_str()
+                            } else { scope };
+                            anyhow::ensure!(!cfg.is_app_excluded(browser, ""), "Browser is excluded");
+                            check_cancel()?;
+                            AppCatalog::open_in_browser(browser, url)?
+                        }
+                        #[cfg(not(windows))]
+                        { let _ = scope; unreachable!() }
+                    } else if incognito {
                         AppCatalog::open_url_incognito(url)?
                     } else {
                         AppCatalog::open_url(url)?
@@ -1355,6 +1377,17 @@ impl ToolExecutor {
             }
 
             "hotkey" | "escape" | "press" | "press_key" | "keypress" | "key" => {
+                #[cfg(windows)]
+                if let Some(scope) = args.get("desktop_scope").and_then(Value::as_str) {
+                    let live = self.uia.foreground_window_info().await?;
+                    anyhow::ensure!(!buadive_uia::is_self_window(&live)
+                        && !cfg.is_app_excluded(&live.process_name, &live.title)
+                        && (window == 0 || window == live.hwnd)
+                        && desktop_scope_matches(scope, &live.process_name)
+                        && foreground_window_rect().is_some_and(|fg| fg.0 == live.hwnd),
+                        "The active window does not match the command. No keys sent.");
+                    check_cancel()?;
+                }
                 let keys_owned = if tool == "escape" {
                     "escape".to_string()
                 } else {
@@ -3346,6 +3379,25 @@ fn window_matches_query(w: &WindowInfo, query_low: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(windows)]
+fn desktop_scope_matches(scope: &str, process: &str) -> bool {
+    match scope {
+        "window" => !process.is_empty(),
+        "browser" => buadive_uia::is_browser_process(process),
+        "msedge.exe" | "chrome.exe" | "firefox.exe" => process.eq_ignore_ascii_case(scope),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn browser_shortcuts_refuse_the_wrong_foreground() {
+    assert!(desktop_scope_matches("browser", "msedge.exe"));
+    assert!(desktop_scope_matches("chrome.exe", "Chrome.exe"));
+    assert!(!desktop_scope_matches("chrome.exe", "msedge.exe"));
+    assert!(!desktop_scope_matches("browser", "EXCEL.EXE"));
 }
 
 fn is_chromium_or_browser(process_name: &str) -> bool {

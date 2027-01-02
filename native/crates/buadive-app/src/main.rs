@@ -561,6 +561,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
             let ev = match events.recv().await {
                 #[cfg(target_os = "linux")]
                 Ok(ev) if ev.queued_epoch.is_some_and(|epoch| epoch != runner.hub.cancel_epoch()) => continue,
+                // Never start a provider on an unclassified Windows microphone preview.
+                #[cfg(windows)]
+                Ok(ev) if ev.signal == SteerSignal::PrepareSession => continue,
+                #[cfg(not(windows))]
                 Ok(ev) if ev.signal == SteerSignal::PrepareSession => {
                     if !runner.status().running {
                         let prep_runner = runner.clone();
