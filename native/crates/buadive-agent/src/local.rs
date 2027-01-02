@@ -835,6 +835,11 @@ fn instant_window_action(cmd: &str) -> Option<(&'static str, Value)> {
     {
         return None;
     }
+    // A browser page is never a window title. In particular, a failed tab
+    // close must not degrade into closing the entire browser window.
+    if target.split_whitespace().any(|word| matches!(word, "tab" | "tabs" | "page" | "pages")) {
+        return None;
+    }
     // Keep "close <site/app>" safe for compound sub-page clauses like "close video on youtube".
     if target.contains(" on ") || target.contains(" in ") || target.contains(" of ") {
         return None;
@@ -1377,7 +1382,13 @@ pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<Lo
 /// visible enabled UIA button (e.g. `"show full message"`, `"click show full message"`).
 pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let cmd = command(goal);
-    let raw = cmd
+    if snap.is_excluded_window { return None; }
+    let navigation = cmd.strip_prefix("i said ").unwrap_or(&cmd);
+    let named_tab = navigation.strip_prefix("go to ")
+        .or_else(|| navigation.strip_prefix("select "))
+        .and_then(|name| name.strip_suffix(" tab"))
+        .map(|name| name.strip_prefix("the ").unwrap_or(name));
+    let raw = named_tab.unwrap_or_else(|| cmd
         .strip_prefix("click on ")
         .or_else(|| cmd.strip_prefix("click the "))
         .or_else(|| cmd.strip_prefix("click "))
@@ -1385,18 +1396,19 @@ pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<Loca
         .or_else(|| cmd.strip_prefix("press "))
         .or_else(|| cmd.strip_prefix("tap the "))
         .or_else(|| cmd.strip_prefix("tap "))
-        .unwrap_or(&cmd)
+        .unwrap_or(&cmd))
         .trim();
     let target = raw
         .strip_suffix(" button")
         .or_else(|| raw.strip_suffix(" btn"))
         .unwrap_or(raw)
         .trim();
-    if target.len() < 4 || target.contains(" and ") || target.contains(" then ") {
+    if target.len() < (if named_tab.is_some() { 2 } else { 4 }) || target.contains(" and ") || target.contains(" then ") {
         return None;
     }
     let mut matches = snap.nodes.iter().filter(|n| {
         matches!(n.role.as_str(), "btn" | "link" | "tab")
+            && (named_tab.is_none() || n.role != "btn")
             && n.is_enabled
             && !n.is_protected
             && !n.rect.is_empty()
@@ -2112,4 +2124,27 @@ fn desktop_commands_wait_for_complete_speech() {
         assert!(launch_with_catalog_state(phrase, false, None).is_none());
     }
     assert!(desktop_command("do not go to workspace two").is_none());
+}
+
+#[test]
+fn tab_navigation_requires_one_visible_unprotected_match() {
+    let mut snap = UiSnapshot::default();
+    let mut node = buadive_uia::UiNode::default();
+    node.role = "link".into();
+    node.name = "Home".into();
+    node.id = "e42".into();
+    node.is_enabled = true;
+    node.rect.right = 120;
+    node.rect.bottom = 36;
+    snap.nodes.push(node.clone());
+    for phrase in ["Go to Home tab", "I said go to the home tab."] {
+        assert_eq!(click_visible_button(phrase, &snap).unwrap().args["id"], "e42");
+    }
+    snap.nodes.push(node);
+    assert!(click_visible_button("Go to Home tab", &snap).is_none());
+    snap.nodes.pop();
+    snap.nodes[0].is_protected = true;
+    assert!(click_visible_button("Go to Home tab", &snap).is_none());
+    assert!(instant_window_action("close this github page").is_none());
+    assert!(instant_window_action("close this chrome browser tab open linkedin").is_none());
 }

@@ -1069,7 +1069,7 @@ fn run_continuous_listening(
                             applied_replacements: Vec::new(),
                         }
                     };
-                    let chosen = corr.corrected;
+                    let chosen = strip_repeated_acknowledgement(&corr.corrected).to_owned();
                     #[cfg(not(target_os = "linux"))]
                     {
                         tracing::info!(
@@ -1499,6 +1499,26 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(is_cancel_command("Стоп.") && is_cancel_command("Отмена."));
     // The start of "отмени последнее действие" must not cancel the run.
     assert!(!is_cancel_command("Отмени.") && !is_cancel_command("Отмени последнее действие"));
+}
+
+// Whisper can prepend a loop of acknowledgements to the next real request.
+// Only trim a repeated prefix at the start, never text inside a dictation.
+fn strip_repeated_acknowledgement(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    let mut count = 0;
+    while rest.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("thank you")) {
+        let tail = &rest[9..];
+        if !tail.starts_with([' ', '.', ',', '!']) { break; }
+        count += 1;
+        rest = tail.trim_start_matches([' ', '.', ',', '!']);
+    }
+    if count >= 2 && !rest.is_empty() { rest } else { text }
+}
+
+#[test]
+fn keep_real_request_after_decoder_loop() {
+    assert_eq!(strip_repeated_acknowledgement("Thank you. Thank you. Open Paint."), "Open Paint.");
+    assert_eq!(strip_repeated_acknowledgement("Type thank you. Thank you."), "Type thank you. Thank you.");
 }
 
 fn is_filler_noise(text: &str) -> bool {
