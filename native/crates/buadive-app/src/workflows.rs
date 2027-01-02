@@ -515,8 +515,7 @@ fn workflow_windows_control() -> Result<()> {
         $b.Text='Show totals'
         $b.AccessibleName='Show totals'
         $f.Controls.Add($b)
-        $f.Show()
-        [Console]::WriteLine($f.Handle.ToInt64())
+        $f.Add_Shown({ [Console]::WriteLine($f.Handle.ToInt64()) })
         [Windows.Forms.Application]::Run($f)
     "#;
     let mut child = Fixture(
@@ -535,8 +534,20 @@ fn workflow_windows_control() -> Result<()> {
         .build()?
         .block_on(async {
             let uia = UiaEngine::start()?;
-            let snap = uia.snapshot_window(handle, 100).await?;
-            ensure!(snap.window.title == "Glide isolated workflow fixture");
+            // WinForms Shown can precede publication of the UIA subtree on CI.
+            // Never operate on a substituted foreground window.
+            let snap = tokio::time::timeout(Duration::from_secs(8), async {
+                loop {
+                    if let Ok(snap) = uia.snapshot_window(handle, 100).await
+                        && snap.window.hwnd == handle
+                        && snap.window.title == "Glide isolated workflow fixture"
+                        && snap.nodes.iter().any(|node| node.name == "Show totals")
+                    {
+                        break snap;
+                    }
+                    sleep(Duration::from_millis(150)).await;
+                }
+            }).await.context("Workflow fixture window and checkbox did not become ready")?;
             let a = controls(&snap);
             let (key, (id, state)) = a
                 .iter()
