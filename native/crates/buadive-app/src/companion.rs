@@ -2599,6 +2599,7 @@ fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
         .unwrap_or(0);
 
     let providers = Select::options("provider-picker", ProviderKind::all().iter()
+        .filter(|kind| picker_connection(s, kind))
         .map(|p| SelectOption::new(p.id(), p.short_name())))
         .label("Provider").current(Some(s.cfg_snapshot.provider.id()))
         .appearance(SelectAppearance::Field).fill().match_trigger_width().control_size(ControlSize::Large)
@@ -3067,9 +3068,23 @@ fn ultra_fast_card(
     card
 }
 
+// One product entry. Preserve the selected connection, including its account,
+// when it is temporarily offline. Both transports remain manageable below.
+fn picker_connection(s: &CompanionState, kind: &ProviderKind) -> bool {
+    if !matches!(kind, ProviderKind::Grok | ProviderKind::Cursor) {
+        return true;
+    }
+    if matches!(s.cfg_snapshot.provider, ProviderKind::Grok | ProviderKind::Cursor) {
+        return s.cfg_snapshot.provider == *kind;
+    }
+    let agent = s.providers.iter().any(|p| p.kind == ProviderKind::Cursor && p.installed);
+    *kind == if agent { ProviderKind::Cursor } else { ProviderKind::Grok }
+}
+
 fn provider_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let mut roster = col().w_full();
     for p in &s.providers {
+        if !picker_connection(s, &p.kind) { continue; }
         let (status, color) = if p.kind.is_byok() {
             ("Built in", text_muted())
         } else if p.needs_update().is_some() {
@@ -3090,6 +3105,14 @@ fn provider_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
         let summary = if stack { summary.w_full() } else { summary.grow(1.).shrink().min_w(0.) };
         let actions = row().items_center().gap(12.).flex_wrap()
             .child(pill_badge(status, color)).child(accounts::controls(s, p, k, "roster"));
+        let actions = if matches!(p.kind, ProviderKind::Grok | ProviderKind::Cursor) {
+            if let Some(other) = s.providers.iter().find(|v| v.kind != p.kind
+                && matches!(v.kind, ProviderKind::Cursor | ProviderKind::Grok) && v.installed) {
+                let label = if other.kind == ProviderKind::Cursor { "Cursor agent" } else { "Grok CLI" };
+                actions.child(text(label).font(inter_style(12.,500.)).color(text_muted()))
+                    .child(accounts::controls(s, other, k, "alternate-grok"))
+            } else { actions }
+        } else { actions };
         let line = if stack { col().child(summary).child(actions.w_full()) }
             else { row().items_center().child(summary).child(actions) };
         roster = roster.child(line.key(format!("roster-{}", p.id))

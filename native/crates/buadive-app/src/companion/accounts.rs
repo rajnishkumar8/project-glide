@@ -341,7 +341,11 @@ pub(super) fn panel(s: &CompanionState, k: &Kit) -> El {
                         .items_center()
                         .gap(10.)
                         .child(
-                            text(kind.short_name())
+                            text(match kind {
+                                ProviderKind::Cursor => "Cursor agent",
+                                ProviderKind::Grok => "Grok CLI",
+                                _ => kind.short_name(),
+                            })
                                 .w(100.)
                                 .font(inter_style(12., 500.))
                                 .color(text_muted()),
