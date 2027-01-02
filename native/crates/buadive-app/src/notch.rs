@@ -1029,7 +1029,7 @@ fn arc_path(cx: f32, cy: f32, r: f32, start_rad: f32, sweep_rad: f32, segments: 
 
 fn draw_mic(frame: &mut Pixmap, x: f32, y: f32, scale: f32, alpha: u8, on: bool) {
     let mut paint = Paint::default();
-    let shade = if on { 222 } else { 155 };
+    let shade = if on { 28 } else { 155 };
     paint.set_color(Color::from_rgba8(shade, shade, shade, alpha));
     let tr = Transform::from_scale(scale, scale);
     if let Some(body) = rounded_rect(x - 2.3, y - 7., 4.6, 8.5, 2.3) {
@@ -1073,11 +1073,11 @@ fn paint_compact_notch(
     let radius = (base_h * 0.46).min(21.) * scale;
     let body = notch_path(w, h, radius, rows.floating)?;
     let mut paint = Paint::default();
-    // GlideForth brand Midnight-Abyss translucent glass pill with subtle Glacier rim
-    paint.set_color(Color::from_rgba8(13, 28, 55, 251));
+    // Graphite command bar
+    paint.set_color(Color::from_rgba8(27, 30, 33, 253));
     paint.anti_alias = true;
     frame.fill_path(&body, &paint, FillRule::Winding, Transform::identity(), None);
-    paint.set_color(Color::from_rgba8(139, 184, 246, 62));
+    paint.set_color(Color::from_rgba8(190, 209, 204, 62));
     frame.stroke_path(&body, &paint, &Stroke { width: 1.4 * scale, ..Stroke::default() },
         Transform::identity(), None);
 
@@ -1119,17 +1119,17 @@ fn paint_compact_notch(
         }
         for (offset, knob) in [(-4., 3.), (4., -3.)] {
             let x = lw - 62.;
-            paint.set_color(Color::from_rgba8(186, 222, 252, 255));
+            paint.set_color(Color::from_rgba8(220, 229, 227, 255));
             frame.fill_path(&rounded_rect(x - 8., cy + offset - 0.8, 16., 1.6, 0.8)?,
                 &paint, FillRule::Winding, transform, None);
             frame.fill_path(&PathBuilder::from_circle(x + knob, cy + offset, 2.5)?,
                 &paint, FillRule::Winding, transform, None);
         }
         // GlideForth Cobalt primary mic action with Glacier highlight ring
-        paint.set_color(Color::from_rgba8(40, 84, 245, 255));
+        paint.set_color(Color::from_rgba8(100, 244, 200, 255));
         if let Some(mic) = PathBuilder::from_circle(lw - 22., cy, 15.) {
             frame.fill_path(&mic, &paint, FillRule::Winding, transform, None);
-            paint.set_color(Color::from_rgba8(73, 222, 255, 110));
+            paint.set_color(Color::from_rgba8(100, 244, 200, 110));
             frame.stroke_path(&mic, &paint, &Stroke { width: 1.0, ..Stroke::default() }, transform, None);
         }
         #[cfg(windows)]
@@ -1137,7 +1137,7 @@ fn paint_compact_notch(
         #[cfg(not(windows))]
         let send = false;
         if send {
-            paint.set_color(Color::from_rgba8(255, 255, 255, 255));
+            paint.set_color(Color::from_rgba8(27, 30, 33, 255));
             let mut arrow = PathBuilder::new();
             arrow.move_to(lw - 28., cy);
             arrow.line_to(lw - 22., cy - 6.);
@@ -1178,7 +1178,7 @@ fn paint_compact_notch(
                 };
                 let amplitude = 1.1 + envelope * (0.8 + level * 12.0);
                 let x = mid + (u - 0.5) * 176.0;
-                paint.set_color(Color::from_rgba8(92, 207, 255, 196));
+                paint.set_color(if sound { Color::from_rgba8(100, 244, 200, 245) } else { Color::from_rgba8(185, 165, 255, 240) });
                 frame.fill_path(&rounded_rect(x, cy - amplitude, 2.8, amplitude * 1.55, 1.3)?,
                     &paint, FillRule::Winding, transform, None);
             }
@@ -1189,7 +1189,7 @@ fn paint_compact_notch(
                 Color::from_rgba8(255, 191, 179, 255)
             } else { Color::from_rgba8(231, 245, 255, 255) });
             frame.fill_path(&PathBuilder::from_circle(cx, cy, 14.0)?, &paint, FillRule::Winding, transform, None);
-            paint.set_color(Color::from_rgba8(18, 38, 77, 255));
+            paint.set_color(Color::from_rgba8(27, 30, 33, 255));
             frame.fill_path(&rounded_rect(cx - 4.0, cy - 4.0, 8.0, 8.0, 2.0)?,
                 &paint, FillRule::Winding, transform, None);
         }

@@ -63,13 +63,13 @@ const PANEL_W: f32 = IDLE_W as f32;
 const PAGE_SIZE: usize = 6;
 
 const ROOT_ITEMS: [(&str, &str, usize); 7] = [
-    ("Your AI", "Providers, models & speed", PAGE_YOUR_AI),
-    ("Voice and language", "Handy reuse, Whisper & mic", PAGE_VOICE),
-    ("Ask before", "When GlideForth checks with you", PAGE_ASK_BEFORE),
-    ("Access and privacy", "Taskbar, capture shield & hide", PAGE_ACCESS),
-    ("Shortcuts", "Global hotkey & stop key", PAGE_SHORTCUT),
-    ("Workflows", "Record & replay local controls", PAGE_WORKFLOWS),
-    ("More", "Commands, position & notes", PAGE_MORE),
+    ("Intelligence", "Providers, models & speed", PAGE_YOUR_AI),
+    ("Voice", "Handy reuse, Whisper & mic", PAGE_VOICE),
+    ("Permissions", "When GlideForth checks with you", PAGE_ASK_BEFORE),
+    ("Privacy", "Taskbar, capture shield & hide", PAGE_ACCESS),
+    ("Controls", "Global hotkey & stop key", PAGE_SHORTCUT),
+    ("Automations", "Record & replay local controls", PAGE_WORKFLOWS),
+    ("Preferences", "Commands, position & notes", PAGE_MORE),
 ];
 
 const LANG_OPTIONS: [(&str, &str); 10] = [
@@ -1540,32 +1540,32 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         return Some(canvas);
     }
 
-    // Translucent GlideForth Midnight/Abyss glass card with Glacier rim
+    // Graphite settings panel
     let mut p = Paint::default();
     let shell = rounded_rect(0.8, PANEL_TOP, width - 1.6, height - 1.0, 18.0)?;
-    p.set_color(Color::from_rgba8(13, 28, 55, 251));
+    p.set_color(Color::from_rgba8(27, 30, 33, 253));
     p.anti_alias = true;
     canvas.fill_path(&shell, &p, FillRule::Winding, tr, None);
-    p.set_color(Color::from_rgba8(143, 185, 245, 60));
+    p.set_color(Color::from_rgba8(190, 209, 204, 60));
     canvas.stroke_path(&shell, &p, &Stroke { width: 1.0, ..Default::default() }, tr, None);
 
     let draw_lbl = |c: &mut Pixmap, val: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
         let face = if strong { bold } else { regular };
         // Respect compact controls while keeping body text legible at 100% DPI.
         let sz = if x <= 36. && sz >= 9.5 {
-            sz.max(if strong { 13.5 } else { 12.5 })
+            sz.max(if strong { 14.0 } else { 13.0 })
         } else { sz };
-        let rgb = if rgb == (162, 190, 224) { (192, 211, 238) } else { rgb };
+        let rgb = if rgb == (162, 190, 224) { (195, 204, 209) } else { rgb };
         let clipped = truncate_head(val, face, sz * scale, (width - x - 12.0).max(20.0) * scale);
-        draw_text(c, face, &clipped, sz * scale, (x * scale) as i32, ((PANEL_TOP + y) * scale) as i32, rgb);
+        draw_text(c, face, &clipped, sz * scale, (x * scale).round() as i32, ((PANEL_TOP + y) * scale).round() as i32, rgb);
     };
 
     // Header
     let title = match page {
-        ROUTES => "‹  Change AI",
+        ROUTES => "‹  Connections",
         FORM => "‹  Connection",
         KEYS => "‹  API key",
-        LOCAL | ALL_MODELS | INSTALLED_MODELS => "‹  On this PC",
+        LOCAL | ALL_MODELS | INSTALLED_MODELS => "‹  Model library",
         CONSENT => "‹  Review download",
         RUNTIME => "‹  Advanced settings",
         PACKAGE => "‹  Model details",
@@ -1574,7 +1574,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         LIVE => "‹  Live mode",
         UPDATES => "‹  Updates",
         PAGE_ROOT => "Settings",
-        PAGE_YOUR_AI => "‹  Your AI",
+        PAGE_YOUR_AI => "‹  Intelligence",
         GROK_CONNECTION => "‹  Grok Build",
         PAGE_SWITCH_AI => "‹  Connected apps",
         PAGE_MODELS => "‹  Choose model",
@@ -1585,21 +1585,21 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         DESKTOP => "‹  Desktop behavior",
         PAGE_MORE_MODELS => "‹  More language packs",
         PAUSE_APPROVALS => "‹  Turn off approvals?",
-        PAGE_ASK_BEFORE => "‹  Ask before",
-        PAGE_ACCESS => "‹  Access and privacy",
-        PAGE_SHORTCUT => "‹  Shortcuts",
+        PAGE_ASK_BEFORE => "‹  Permissions",
+        PAGE_ACCESS => "‹  Privacy",
+        PAGE_SHORTCUT => "‹  Controls",
         RECORD => "‹  Record a workflow",
         REVIEW => "‹  Review workflow",
-        PAGE_WORKFLOWS => "‹  Workflows",
-        PAGE_MORE => "‹  More",
+        PAGE_WORKFLOWS => "‹  Automations",
+        PAGE_MORE => "‹  Preferences",
         PAGE_COMMANDS => "‹  What you can say",
         PAGE_INSTRUCTIONS => "‹  Instructions",
         _ => "Settings",
     };
-    draw_lbl(&mut canvas, title, PAD_X, 28.0, 16.0, true, (240, 246, 255));
+    draw_lbl(&mut canvas, title, PAD_X, 28.0, 16.0, true, (245, 247, 248));
     draw_lbl(&mut canvas, "×", width - 28.0, 27.0, 17.0, true, (175, 200, 232));
     // Hairline under header
-    p.set_color(Color::from_rgba8(140, 185, 245, 42));
+    p.set_color(Color::from_rgba8(185, 190, 198, 42));
     if let Some(div) = rounded_rect(PAD_X, PANEL_TOP + HEADER_H - 1.0, width - PAD_X * 2.0, 1.0, 0.5) {
         canvas.fill_path(&div, &p, FillRule::Winding, tr, None);
     }
@@ -1612,12 +1612,12 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i, (label, sub, _)) in ROOT_ITEMS.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 if hover == i {
-                    p.set_color(Color::from_rgba8(62, 128, 224, 52));
+                    p.set_color(Color::from_rgba8(78, 175, 151, 52));
                     if let Some(hl) = rounded_rect(6.0, PANEL_TOP + y + 2.0, width - 12.0, ROW_H - 4.0, 10.0) {
                         canvas.fill_path(&hl, &p, FillRule::Winding, tr, None);
                     }
                 }
-                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 14.5, true, (238, 245, 255));
+                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 14.5, true, (245, 247, 248));
                 let summary = match ROOT_ITEMS[i].2 {
                     PAGE_YOUR_AI => format!("{} · {}", cfg.provider.display_name(), current_model_label(cfg)),
                     PAGE_VOICE if !cfg.voice.enabled => "Microphone off".to_string(),
@@ -1634,7 +1634,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 };
                 let summary = truncate_head(&summary, regular, 12.5 * scale, (width - 56.0) * scale);
                 draw_lbl(&mut canvas, &summary, PAD_X, y + 34.0, 12.0, false, (162, 190, 224));
-                draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (150, 184, 228));
+                draw_lbl(&mut canvas, "›", width - 26.0, y + 24.0, 15.5, true, (100, 244, 200));
             }
             let foot = current_toast().unwrap_or_else(|| concat!("GlideForth · v",env!("GLIDE_VERSION")).into());
             draw_lbl(&mut canvas, &foot, PAD_X, height - 10.0, 9.8, false, (124, 162, 206));
@@ -1645,46 +1645,46 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let y = body_y + i as f32 * ROW_H;
                 if (page == PACKAGE && i == 2) || (page == CONSENT && i == 1) {
                     paint_pill(&mut canvas, tr, 7., PANEL_TOP+y, width-14., ROW_H-1., if hover == i { (38,95,208,255) } else { (31,75,165,255) });
-                } else if hover == i || (page == FORM && TYPING_MODE.load(Ordering::Acquire) as usize == i + 3) {
-                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (40, 78, 136, 210));
+                } else if hover == i || (page == FORM && connections::form_editing(i)) {
+                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (42, 80, 72, 210));
                 }
-                draw_lbl(&mut canvas, label, PAD_X, y + 17., 13., true, (240, 246, 255));
-                draw_lbl(&mut canvas, hint, PAD_X, y + 34., 11.6, false, (176, 207, 244));
+                draw_lbl(&mut canvas, label, PAD_X, y + 17., 13., true, (245, 247, 248));
+                draw_lbl(&mut canvas, hint, PAD_X, y + 34., 11.6, false, (199, 207, 213));
             }
-            draw_lbl(&mut canvas, &connections::note(page), PAD_X, height - 14., 11.5, false, (130, 214, 251));
+            draw_lbl(&mut canvas, &connections::note(page), PAD_X, height - 14., 11.5, false, (185, 165, 255));
         }
         PAGE_YOUR_AI => {
             let st_opt = provider_status(&cfg.provider);
             let (note, note_rgb) = provider_note(&cfg.provider, st_opt.as_ref(), cfg);
             // Row 0: Active provider
-            draw_lbl(&mut canvas, cfg.account(&cfg.provider).map_or(cfg.provider.display_name(), |a| a.name.as_str()), PAD_X, body_y + 18.0, 12.6, true, (238, 245, 255));
+            draw_lbl(&mut canvas, cfg.account(&cfg.provider).map_or(cfg.provider.display_name(), |a| a.name.as_str()), PAD_X, body_y + 18.0, 12.6, true, (245, 247, 248));
             draw_lbl(&mut canvas, &note, PAD_X, body_y + 33.0, 10.0, false, note_rgb);
-            draw_lbl(&mut canvas, "Switch ›", width - 66.0, body_y + 24.0, 11.2, true, (125, 190, 255));
+            draw_lbl(&mut canvas, "Switch ›", width - 66.0, body_y + 24.0, 11.2, true, (100, 244, 200));
 
             // Row 1: Active model -> Choose model
-            p.set_color(Color::from_rgba8(140, 185, 245, 28));
+            p.set_color(Color::from_rgba8(185, 190, 198, 28));
             if let Some(div) = rounded_rect(PAD_X, PANEL_TOP + body_y + 43.0, width - PAD_X * 2.0, 1.0, 0.5) {
                 canvas.fill_path(&div, &p, FillRule::Winding, tr, None);
             }
             let model_name = current_model_label(cfg);
             let model_count = models_for(&cfg.provider).len();
             draw_lbl(&mut canvas, "Model", PAD_X, body_y + 61.0, 11.6, false, (162, 190, 224));
-            draw_lbl(&mut canvas, &model_name, PAD_X, body_y + 77.0, 11.8, true, (238, 245, 255));
+            draw_lbl(&mut canvas, &model_name, PAD_X, body_y + 77.0, 11.8, true, (245, 247, 248));
             let m_badge = format!("{model_count} ›");
-            draw_lbl(&mut canvas, &m_badge, width - 48.0, body_y + 69.0, 11.2, true, (125, 190, 255));
+            draw_lbl(&mut canvas, &m_badge, width - 48.0, body_y + 69.0, 11.2, true, (100, 244, 200));
 
             // Row 2: Speed pills (Fast | Balanced | Thorough)
             let is_fast = cfg.realtime_mode || cfg.reasoning_effort == ReasoningEffort::None;
             let is_thorough = !is_fast && matches!(cfg.reasoning_effort, ReasoningEffort::Medium | ReasoningEffort::High | ReasoningEffort::XHigh);
             let is_bal = !is_fast && !is_thorough;
-            draw_lbl(&mut canvas, "Live mode", PAD_X, body_y + 105., 13., true, (238,245,255));
+            draw_lbl(&mut canvas, "Live mode", PAD_X, body_y + 105., 13., true, (245,247,248));
             draw_lbl(&mut canvas, if crate::gemini_live::active() { "On · Google" } else { "Off · Gemini audio" }, PAD_X, body_y + 122., 12., false, (158,192,232));
-            draw_lbl(&mut canvas, "›", width - 26., body_y + 114., 16., true, (150,184,228));
+            draw_lbl(&mut canvas, "›", width - 26., body_y + 114., 16., true, (100,244,200));
             let sy = PANEL_TOP + body_y + 138.0;
             let tw = (width - PAD_X * 2.0 - 12.0) / 3.0;
             for (idx, (lbl, active)) in [("Fast", is_fast), ("Balanced", is_bal), ("Thorough", is_thorough)].iter().enumerate() {
                 let sx = PAD_X + idx as f32 * (tw + 6.0);
-                paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
+                paint_pill(&mut canvas, tr, sx, sy, tw, 30.0, if *active { (26, 105, 88, 255) } else { (50, 55, 60, 235) });
                 let tx = sx + if idx == 0 { 26.0 } else if idx == 1 { 16.0 } else { 14.0 };
                 draw_lbl(&mut canvas, lbl, tx, body_y + 157.0, 10.6, *active, (242, 248, 255));
             }
@@ -1703,9 +1703,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let is_g4 = cfg.live_model != "gemini-3.8-live";
             let ly = PANEL_TOP + body_y + 178.0;
             let hw = (width - PAD_X * 2.0 - 8.0) * 0.5;
-            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 28.0, if is_g4 { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
+            paint_pill(&mut canvas, tr, PAD_X, ly, hw, 28.0, if is_g4 { (26, 105, 88, 255) } else { (50, 55, 60, 235) });
             draw_lbl(&mut canvas, "Gemini 4 Live", PAD_X + 16.0, body_y + 196.0, 10.6, is_g4, (242, 248, 255));
-            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 28.0, if !is_g4 { (40, 84, 245, 255) } else { (29, 46, 74, 235) });
+            paint_pill(&mut canvas, tr, PAD_X + hw + 8.0, ly, hw, 28.0, if !is_g4 { (26, 105, 88, 255) } else { (50, 55, 60, 235) });
             draw_lbl(&mut canvas, "Gemini 3.8 Live", PAD_X + hw + 20.0, body_y + 196.0, 10.6, !is_g4, (242, 248, 255));
 
             // Row 5: Live start/stop button
@@ -1724,7 +1724,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         GROK_CONNECTION => {
             for (i,(label,kind)) in [("Cursor agent · ACP",ProviderKind::Cursor),("Grok CLI · Session",ProviderKind::Grok)].iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
-                draw_lbl(&mut canvas,label,PAD_X,y+18.,14.,true,(238,245,255));
+                draw_lbl(&mut canvas,label,PAD_X,y+18.,14.,true,(245,247,248));
                 let sub = if cfg.provider == *kind { "Selected" } else { buadive_providers::discovery::command_for_provider(kind) };
                 draw_lbl(&mut canvas,sub,PAD_X,y+35.,12.5,false,(185,213,245));
             }
@@ -1737,11 +1737,11 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let y = body_y + i as f32 * ROW_H;
                 let active = cfg.provider == *kind;
                 if active {
-                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (46, 106, 196, 95));
+                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (54, 125, 106, 95));
                 }
                 let (note, dot_rgb) = provider_note(kind, st_opt.as_ref(), cfg);
                 draw_lbl(&mut canvas, "●", PAD_X, y + 23.0, 9.0, true, dot_rgb);
-                draw_lbl(&mut canvas, kind.display_name(), PAD_X + 14.0, y + 18.0, 12.2, true, (238, 245, 255));
+                draw_lbl(&mut canvas, kind.display_name(), PAD_X + 14.0, y + 18.0, 12.2, true, (245, 247, 248));
                 let note = if grok_connection(kind) { format!("Formerly Cursor · {note}") } else { note };
                 draw_lbl(&mut canvas, &note, PAD_X + 14.0, y + 33.0, 10.0, false, (162, 190, 224));
                 if active {
@@ -1749,14 +1749,14 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 }
             }
             let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (51, 60, 63, 240));
             draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
             let pg = format!("{}–{} / {}", (cur_page + 1).min(list.len()), (cur_page + PAGE_SIZE).min(list.len()), list.len());
             draw_lbl(&mut canvas, &pg, width * 0.5 - 24.0, fy + 17.0, 10.0, false, (158, 184, 220));
-            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
-            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
-            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
-            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (50, 55, 60, 235));
+            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (245, 247, 248) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (50, 55, 60, 235));
+            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (245, 247, 248) } else { (110, 132, 162) });
         }
         PAGE_MODELS => {
             let list = matching_models(&cfg.provider);
@@ -1780,9 +1780,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let y = body_y + i as f32 * ROW_H;
                 let active = cur_id == m.id;
                 if active {
-                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (46, 106, 196, 95));
+                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 3.0, width - 16.0, ROW_H - 6.0, (54, 125, 106, 95));
                 }
-                draw_lbl(&mut canvas, &m.name, PAD_X, y + 18.0, 11.8, true, (238, 245, 255));
+                draw_lbl(&mut canvas, &m.name, PAD_X, y + 18.0, 11.8, true, (245, 247, 248));
                 let sub = if m.description.is_empty() { &m.id } else { &m.description };
                 draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 9.8, false, (162, 190, 224));
                 if active {
@@ -1790,20 +1790,20 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 }
             }
             let fy = body_y + ROW_H * PAGE_SIZE as f32 + 8.0;
-            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (32, 56, 94, 240));
+            paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + fy, 86.0, 26.0, (51, 60, 63, 240));
             draw_lbl(&mut canvas, if PROBING.load(Ordering::Acquire) { "Scanning…" } else { "Refresh" }, PAD_X + 12.0, fy + 17.0, 10.2, true, (226, 238, 255));
             let pg = format!("{}–{} / {}", (cur_page + 1).min(list.len()), (cur_page + PAGE_SIZE).min(list.len()), list.len());
             draw_lbl(&mut canvas, &pg, width * 0.5 - 24.0, fy + 17.0, 10.0, false, (158, 184, 220));
-            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
-            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (238, 245, 255) } else { (110, 132, 162) });
-            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (29, 46, 74, 235));
-            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (238, 245, 255) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 82.0, PANEL_TOP + fy, 30.0, 26.0, (50, 55, 60, 235));
+            draw_lbl(&mut canvas, "‹", width - 70.0, fy + 18.0, 13.0, true, if cur_page > 0 { (245, 247, 248) } else { (110, 132, 162) });
+            paint_pill(&mut canvas, tr, width - 44.0, PANEL_TOP + fy, 30.0, 26.0, (50, 55, 60, 235));
+            draw_lbl(&mut canvas, "›", width - 32.0, fy + 18.0, 13.0, true, if cur_page + 1 < pages { (245, 247, 248) } else { (110, 132, 162) });
         }
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => {
             for (i,(label, value)) in preferences(page, Some(cfg)).iter().enumerate() {
                 let y = body_y + ROW_H * i as f32;
                 if hover == i {
-                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (40,78,136,210));
+                    paint_pill(&mut canvas, tr, 7., PANEL_TOP + y, width - 14., ROW_H - 2., (42,80,72,210));
                 }
                 draw_lbl(&mut canvas, label, PAD_X, y+17., 13., true, (239,246,255));
                 draw_lbl(&mut canvas, value, PAD_X, y+34., 12., false, (177,205,235));
@@ -1846,9 +1846,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let x = PAD_X + col as f32 * (cw + 4.0);
                 let y = PANEL_TOP + body_y + 46.0 + r as f32 * 25.0;
                 let sel = cfg.voice.whisper_language == *tag;
-                paint_pill(&mut canvas, tr, x, y, cw, 21.0, if sel { (40, 84, 245, 255) } else { (27, 43, 70, 235) });
+                paint_pill(&mut canvas, tr, x, y, cw, 21.0, if sel { (26, 105, 88, 255) } else { (27, 43, 70, 235) });
                 let lbl = if *tag == "auto" { "Auto" } else { short };
-                draw_lbl(&mut canvas, lbl, x + 5.0, body_y + 60.0 + r as f32 * 25.0, 8.8, sel, (238, 245, 255));
+                draw_lbl(&mut canvas, lbl, x + 5.0, body_y + 60.0 + r as f32 * 25.0, 8.8, sel, (245, 247, 248));
             }
 
             // 4 Primary Models (India + Handy first)
@@ -1860,7 +1860,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 if is_active {
                     paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 2.0, width - 16.0, 40.0, (44, 106, 198, 95));
                 }
-                draw_lbl(&mut canvas, model.label(), PAD_X, y + 17.0, 12.0, true, (238, 245, 255));
+                draw_lbl(&mut canvas, model.label(), PAD_X, y + 17.0, 12.0, true, (245, 247, 248));
                 draw_lbl(&mut canvas, model.language_summary(), PAD_X, y + 32.0, 9.7, false, (162, 190, 224));
                 let badge = match installed {
                     Some(ref p) if !rt_ok => format!("Engine {}M", crate::install::runtime_download_mb()),
@@ -1876,7 +1876,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             let my = body_y + 280.0;
             draw_lbl(&mut canvas, "More language packs", PAD_X, my + 22.0, 12.0, true, (226, 238, 255));
             draw_lbl(&mut canvas, "Cohere (no Hindi), Parakeet Ultra, Qwen3…", PAD_X, my + 36.0, 9.6, false, (150, 180, 218));
-            draw_lbl(&mut canvas, "›", width - 26.0, my + 27.0, 15.0, true, (150, 184, 228));
+            draw_lbl(&mut canvas, "›", width - 26.0, my + 27.0, 15.0, true, (100, 244, 200));
 
             // Real Windows AEC status + Unfiltered mic toggle
             let ay = body_y + 332.0;
@@ -1894,7 +1894,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i, model) in all.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
                 let installed = model.installed_path().is_some();
-                draw_lbl(&mut canvas, model.label(), PAD_X, y + 18.0, 12.2, true, (238, 245, 255));
+                draw_lbl(&mut canvas, model.label(), PAD_X, y + 18.0, 12.2, true, (245, 247, 248));
                 draw_lbl(&mut canvas, model.language_summary(), PAD_X, y + 33.0, 9.8, false, (162, 190, 224));
                 let badge = if installed { "Ready".into() } else { format!("{}M", crate::install::download_mb(*model, rt_ok)) };
                 draw_lbl(&mut canvas, &badge, width - 54.0, y + 25.0, 10.0, true, (148, 192, 248));
@@ -1904,7 +1904,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i,line) in ["GlideForth could send, delete or buy without",
                 "asking first. This setting stays off across",
                 "restarts until you turn it back on."].iter().enumerate() {
-                draw_lbl(&mut canvas,line,PAD_X,body_y+23.+21.*i as f32,13.5,false,(238,245,255));
+                draw_lbl(&mut canvas,line,PAD_X,body_y+23.+21.*i as f32,13.5,false,(245,247,248));
             }
             for (i,label) in ["Turn off approvals","Keep current settings"].iter().enumerate() {
                 let y = body_y+100.+i as f32*48.;
@@ -1921,9 +1921,9 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i, (label, sub, sel)) in opts.iter().enumerate() {
                 let y = body_y + i as f32 * 54.0;
                 if *sel {
-                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 4.0, width - 16.0, 46.0, (46, 106, 196, 95));
+                    paint_pill(&mut canvas, tr, 8.0, PANEL_TOP + y + 4.0, width - 16.0, 46.0, (54, 125, 106, 95));
                 }
-                draw_lbl(&mut canvas, label, PAD_X + 20.0, y + 22.0, 12.6, true, (238, 245, 255));
+                draw_lbl(&mut canvas, label, PAD_X + 20.0, y + 22.0, 12.6, true, (245, 247, 248));
                 draw_lbl(&mut canvas, sub, PAD_X + 20.0, y + 38.0, 10.2, false, (162, 190, 224));
                 draw_lbl(&mut canvas, if *sel { "●" } else { "○" }, PAD_X, y + 24.0, 12.0, true, if *sel { (92, 178, 255) } else { (120, 148, 184) });
             }
@@ -1970,7 +1970,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             ];
             for (i, (title, val, col, badge)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * 44.0;
-                draw_lbl(&mut canvas, title, PAD_X, y + 18.0, 11.8, true, (238, 245, 255));
+                draw_lbl(&mut canvas, title, PAD_X, y + 18.0, 11.8, true, (245, 247, 248));
                 draw_lbl(&mut canvas, val, PAD_X, y + 33.0, 9.6, false, *col);
                 if let Some(b) = badge {
                     let is_on = *b == "ON";
@@ -1984,8 +1984,8 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             for (i, (key, label)) in SHORTCUT_PRESETS.iter().enumerate() {
                 let y = body_y + 28.0 + i as f32 * 40.0;
                 let active = cfg.hotkeys.toggle_notch.eq_ignore_ascii_case(key);
-                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (40, 84, 245, 235) } else { (27, 43, 70, 235) });
-                draw_lbl(&mut canvas, label, PAD_X + 12.0, y + 20.0, 11.5, active, (238, 245, 255));
+                paint_pill(&mut canvas, tr, PAD_X, PANEL_TOP + y, width - PAD_X * 2.0, 32.0, if active { (26, 105, 88, 235) } else { (27, 43, 70, 235) });
+                draw_lbl(&mut canvas, label, PAD_X + 12.0, y + 20.0, 11.5, active, (245, 247, 248));
                 if active {
                     draw_lbl(&mut canvas, "✓", width - 36.0, y + 21.0, 12.5, true, (244, 250, 255));
                 }
@@ -2025,7 +2025,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             } else {
                 for (i, wf) in list.iter().take(4).enumerate() {
                     let y = body_y + 52.0 + i as f32 * 42.0;
-                    draw_lbl(&mut canvas, &wf.label, PAD_X, y + 17.0, 11.5, true, (238, 245, 255));
+                    draw_lbl(&mut canvas, &wf.label, PAD_X, y + 17.0, 11.5, true, (245, 247, 248));
                     draw_lbl(&mut canvas, &format!("{} steps · review before replay", wf.steps), PAD_X, y + 32.0, 9.8, false, (162, 190, 224));
                     draw_lbl(&mut canvas, "›", width - 26.0, y + 23.0, 14.0, true, (210, 160, 168));
                 }
@@ -2045,7 +2045,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             ];
             for (i, (label, sub)) in items.iter().enumerate() {
                 let y = body_y + i as f32 * ROW_H;
-                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.4, true, if i == 6 { (255, 168, 168) } else { (238, 245, 255) });
+                draw_lbl(&mut canvas, label, PAD_X, y + 18.0, 12.4, true, if i == 6 { (255, 168, 168) } else { (245, 247, 248) });
                 draw_lbl(&mut canvas, sub, PAD_X, y + 33.0, 10.0, false, (162, 190, 224));
             }
         }
@@ -2059,7 +2059,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 ("Esc", "Keyboard · Stop the current task"),
             ].iter().enumerate() {
                 let y = body_y + 6.0 + i as f32 * ROW_H;
-                draw_lbl(&mut canvas, say, PAD_X, y+17., 14., true, (238,245,255));
+                draw_lbl(&mut canvas, say, PAD_X, y+17., 14., true, (245,247,248));
                 draw_lbl(&mut canvas, desc, PAD_X, y+35., 12.5, false, (186,210,245));
             }
         }
@@ -2152,7 +2152,7 @@ fn paint_welcome(
     let txt = |canvas: &mut Pixmap, s: &str, x: f32, y: f32, sz: f32, strong: bool, rgb: (u8, u8, u8)| {
         let f = if strong { bold } else { regular };
         let clipped = truncate_head(s, f, sz * scale, (width - x - 14.0).max(20.0) * scale);
-        draw_text(canvas, f, &clipped, sz * scale, (x * scale) as i32, ((PANEL_TOP + y) * scale) as i32, rgb);
+        draw_text(canvas, f, &clipped, sz * scale, (x * scale).round() as i32, ((PANEL_TOP + y) * scale).round() as i32, rgb);
     };
     txt(c, "×", width - 26.0, 24.0, 16.0, true, (176, 200, 232));
 
@@ -2172,10 +2172,10 @@ fn paint_welcome(
                 None,
             );
             txt(c, "GlideForth", 18.0, 96.0, 22.0, true, (245, 249, 255));
-            txt(c, "Your intent. Effortless execution.", 18.0, 121.0, 12.6, true, (73, 222, 255));
+            txt(c, "Your intent. Effortless execution.", 18.0, 121.0, 12.6, true, (100, 244, 200));
             txt(c, "Drag the left emblem to move the bar.", 18.0, 148.0, 11.0, false, (206, 224, 248));
             txt(c, "Choose where to send requests. Esc stops a task.", 18.0, 166.0, 11.0, false, (182, 206, 236));
-            paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (40, 84, 245, 255));
+            paint_pill(c, tr, 18.0, PANEL_TOP + 222.0, width - 36.0, 36.0, (26, 105, 88, 255));
             txt(c, "Get started", width * 0.5 - 34.0, 244.0, 12.6, true, (255, 255, 255));
         }
         PAGE_WELCOME_2 => {
@@ -2203,9 +2203,9 @@ fn paint_welcome(
             else if crate::install::voice_runtime_ready(&cfg.voice) && std::path::Path::new(&cfg.voice.stt_model_path).is_file() {
                 SpeechModel::from_path(&cfg.voice.stt_model_path).label().to_string()
             } else { "Voice needs setup".into() };
-            txt(c,&format!("AI   ·   {}",cfg.provider.display_name()),18.,62.,14.,true,(240,246,255));
+            txt(c,&format!("AI   ·   {}",cfg.provider.display_name()),18.,62.,14.,true,(245,247,248));
             txt(c,&state,18.,82.,12.5,false,(186,212,246));
-            txt(c,&speech,18.,112.,14.,true,(240,246,255));
+            txt(c,&speech,18.,112.,14.,true,(245,247,248));
             txt(c,&format!("Language preference   ·   {}",cfg.voice.whisper_language),18.,132.,12.5,false,(186,212,246));
             txt(c,"Press Esc to stop an active task.",18.,165.,13.5,true,(206,227,255));
             paint_pill(c,tr,18.,PANEL_TOP+196.,324.,42.,(27,57,99,255));
@@ -2230,7 +2230,7 @@ fn paint_welcome(
                 let y = PANEL_TOP + 64.0 + i as f32 * 38.0;
                 let has = model.installed_path().is_some();
                 paint_pill(c, tr, 18.0, y, width - 36.0, 33.0, if has { (24, 92, 74, 235) } else { (28, 48, 84, 235) });
-                txt(c, model.label(), 28.0, 85.0 + i as f32 * 38.0, 13.0, true, (240, 246, 255));
+                txt(c, model.label(), 28.0, 85.0 + i as f32 * 38.0, 13.0, true, (245, 247, 248));
                 let badge = if has {
                     if crate::install::voice_runtime_ready(&cfg.voice) { "Ready" } else { "Reuse" }
                 } else {
@@ -2239,7 +2239,7 @@ fn paint_welcome(
                 txt(c, badge, width - 78.0, 85.0 + i as f32 * 38.0, 11.5, true, if has { (130, 240, 192) } else { (150, 196, 250) });
             }
             txt(c,"‹  Back",18.,251.,13.,true,(173,213,255));
-            paint_pill(c, tr, 110.0, PANEL_TOP + 226.0, 232., 40.0, (40, 84, 245, 255));
+            paint_pill(c, tr, 110.0, PANEL_TOP + 226.0, 232., 40.0, (26, 105, 88, 255));
             txt(c, "Review setup", 172., 251., 14., true, (255, 255, 255));
         }
     }

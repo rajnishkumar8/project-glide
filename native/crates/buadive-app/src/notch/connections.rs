@@ -34,9 +34,9 @@ const MODELS: [(&str, &str); 6] = [
 ];
 pub(super) const OPTIONS: [(&str, &str); 4] = [
     ("Connected apps", "Use an existing account on this device"),
-    ("On this PC", "Download or select an Ollama model"),
-    ("API key", "Google, OpenAI or Anthropic"),
-    ("Your server", "Connect an OpenAI-compatible endpoint"),
+    ("Model library", "Choose a model for this PC"),
+    ("Cloud providers", "OpenAI, Gemini or Anthropic"),
+    ("Custom server", "OpenAI-compatible endpoint"),
 ];
 const PROVIDERS: [ProviderKind; 3] = [
     ProviderKind::GeminiByok, ProviderKind::OpenAiByok, ProviderKind::AnthropicByok,
@@ -46,12 +46,20 @@ static SELECTED: AtomicUsize = AtomicUsize::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static KIND: Mutex<Option<ProviderKind>> = Mutex::new(None);
 static ADDRESS: Mutex<String> = Mutex::new(String::new());
+static DISCOVERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static OFFSET: AtomicUsize = AtomicUsize::new(0);
+const PER_PAGE: usize = 5;
 static MODEL: Mutex<String> = Mutex::new(String::new());
 static KEY: Mutex<String> = Mutex::new(String::new());
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static INSTALLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static BUSY: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) fn form_editing(index: usize) -> bool {
+    let mode = TYPING_MODE.load(Ordering::Acquire);
+    if KIND.lock().is_some() { index == 1 && mode == 5 } else { index + 3 == mode as usize }
+}
 
 pub(super) fn field(mode: u8) -> &'static Mutex<String> {
     match mode { 3 => &ADDRESS, 4 => &MODEL, _ => &KEY }
@@ -60,6 +68,8 @@ pub(super) fn field(mode: u8) -> &'static Mutex<String> {
 pub(super) fn leave() {
     GENERATION.fetch_add(1, Ordering::SeqCst);
     KEY.lock().clear();
+    DISCOVERED.lock().clear();
+    OFFSET.store(0, Ordering::Release);
 }
 
 fn status(message: impl Into<String>) {
@@ -124,7 +134,7 @@ fn endpoint(input: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_owned())
 }
 
-async fn validate(kind: &ProviderKind, base: &str, key: &str, requested: &str) -> Result<String> {
+async fn discover(kind: &ProviderKind, base: &str, key: &str) -> Result<Vec<String>> {
     let http = client()?;
     let request = match kind {
         ProviderKind::GeminiByok => http.get("https://generativelanguage.googleapis.com/v1beta/models")
@@ -138,16 +148,36 @@ async fn validate(kind: &ProviderKind, base: &str, key: &str, requested: &str) -
         }
     };
     let reply = request.send().await.context("Connection failed")?;
-    ensure!(reply.status().is_success(), "Models request failed ({})", reply.status().as_u16());
-    let data: Value = reply.json().await.context("Invalid model list")?;
-    let models = data["data"].as_array().or_else(|| data["models"].as_array()).context("No model list")?;
-    let mut names = models.iter().filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
-        .map(|id| id.trim_start_matches("models/"));
-    if !requested.is_empty() {
-        ensure!(names.any(|id| id == requested), "Model missing from server list");
-        return Ok(requested.to_owned());
+    match reply.status().as_u16() {
+        401 | 403 => anyhow::bail!("Key rejected. Check key and access."),
+        429 => anyhow::bail!("Rate limited. Try again later."),
+        code => ensure!(reply.status().is_success(), "Models request failed ({code})"),
     }
-    names.next().map(str::to_owned).context("No models available")
+    let data: Value = reply.json().await.context("Invalid model list")?;
+    parse_models(&data)
+}
+
+fn parse_models(data: &Value) -> Result<Vec<String>> {
+    let models = data["data"].as_array().or_else(|| data["models"].as_array()).context("No model list")?;
+    let mut ids: Vec<_> = models.iter()
+        .filter(|m| m["supportedGenerationMethods"].as_array().is_none_or(|methods|
+            methods.iter().any(|method| method.as_str() == Some("generateContent"))))
+        .filter_map(|m| m["id"].as_str().or_else(|| m["name"].as_str()))
+        .map(|id| id.trim_start_matches("models/"))
+        .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+        .map(str::to_owned).collect();
+    ids.sort();
+    ids.dedup();
+    ensure!(!ids.is_empty(), "No available models for this key");
+    Ok(ids)
+}
+
+#[test]
+fn server_addresses_are_scoped_model_lists() {
+    assert_eq!(parse_models(&serde_json::json!({"data":[{"id":"z"},{"id":"a"},{"id":"a"}]})).unwrap(), ["a","z"]);
+    assert_eq!(parse_models(&serde_json::json!({"models":[{"name":"models/chat"},
+        {"name":"models/embed","supportedGenerationMethods":["embedContent"]}]})).unwrap(), ["chat"]);
+    assert!(parse_models(&serde_json::json!({"data":[]})).is_err());
 }
 
 fn activate(config: &RwLock<AppConfig>, kind: ProviderKind, base: &str, model: String, key: String) -> Result<()> {
@@ -180,6 +210,11 @@ fn activate(config: &RwLock<AppConfig>, kind: ProviderKind, base: &str, model: S
     Ok(())
 }
 
+enum ConnectionCheck {
+    Choose(Vec<String>),
+    Verified(String),
+}
+
 fn connect(st: &NotchWindowState, local_model: Option<&str>) {
     let kind = KIND.lock().clone();
     let (kind, base, model, key) = if let Some(tag) = local_model {
@@ -201,14 +236,17 @@ fn connect(st: &NotchWindowState, local_model: Option<&str>) {
         if key.is_empty() && base.is_empty() { return status("Enter an API key"); }
         (kind.unwrap_or(ProviderKind::OpenAiByok), base, MODEL.lock().trim().to_owned(), key)
     };
-    if model.is_empty() { return status("Enter the model ID to use"); }
+
     if BUSY.swap(true, Ordering::AcqRel) { return; }
     let generation = GENERATION.load(Ordering::SeqCst);
     let config = Arc::clone(&st.shared.config);
     status("Checking available models…");
     st.shared.runtime.spawn(async move {
         let checked = async {
-            let id = validate(&kind, &base, &key, &model).await?;
+            let ids = discover(&kind, &base, &key).await?;
+            if model.is_empty() { return Ok::<_, anyhow::Error>(ConnectionCheck::Choose(ids)); }
+            ensure!(ids.contains(&model), "Model missing from server list");
+            let id = model;
             if base == LOCAL_URL {
                 ensure!(is_installed(&id), "Refresh installed models");
                 let response = client()?.post("http://127.0.0.1:11434/api/generate")
@@ -217,10 +255,21 @@ fn connect(st: &NotchWindowState, local_model: Option<&str>) {
                     .send().await.context("Could not load model")?;
                 ensure!(response.status().is_success(), "Load failed. Check available memory.");
             }
-            Ok::<_, anyhow::Error>(id)
+            Ok::<_, anyhow::Error>(ConnectionCheck::Verified(id))
         }.await;
         if GENERATION.load(Ordering::SeqCst) == generation && matches!(PAGE.load(Ordering::Acquire), FORM | LOCAL | PACKAGE) {
-            match checked.and_then(|id| activate(&config, kind, &base, id, key)) {
+            let saved = match checked {
+                Ok(ConnectionCheck::Choose(ids)) => {
+                    *DISCOVERED.lock() = ids;
+                    status("Choose a model to save the key.");
+                    BUSY.store(false, Ordering::Release);
+                    wake();
+                    return;
+                }
+                Ok(ConnectionCheck::Verified(id)) => activate(&config, kind, &base, id, key),
+                Err(err) => Err(err),
+            };
+            match saved {
                 Ok(()) => {
                     leave();
                     PAGE.store(connected_page(), Ordering::Release);
@@ -377,6 +426,33 @@ pub(super) fn click(page: usize, index: usize, st: &NotchWindowState) -> (bool, 
         }
         ROUTES => route(index, st),
         KEYS => if let Some(kind) = PROVIDERS.get(index) { form(Some(kind.clone())); },
+        FORM if BUSY.load(Ordering::Acquire) => {}
+        FORM if !DISCOVERED.lock().is_empty() => {
+            let offset = OFFSET.load(Ordering::Acquire);
+            let models = DISCOVERED.lock();
+            let count = models.len().saturating_sub(offset).min(PER_PAGE);
+            if index < count {
+                *MODEL.lock() = models[offset + index].clone();
+                drop(models);
+                connect(st, None);
+            } else if index == count && models.len() > PER_PAGE {
+                OFFSET.store(if offset + count < models.len() { offset + count } else { 0 }, Ordering::Release);
+                wake();
+            } else {
+                drop(models);
+                DISCOVERED.lock().clear();
+                MODEL.lock().clear();
+                OFFSET.store(0, Ordering::Release);
+                status("Edit connection");
+            }
+        }
+        FORM if KIND.lock().is_some() => {
+            if index == 1 {
+                TYPING_MODE.store(5, Ordering::Release);
+                return (true, true);
+            }
+            if index == 2 { connect(st, None); }
+        }
         FORM if index < 3 && !BUSY.load(Ordering::Acquire) => {
             if index != 0 || KIND.lock().is_none() {
                 TYPING_MODE.store(index as u8 + 3, Ordering::Release);
@@ -430,17 +506,40 @@ pub(super) fn items(page: usize) -> Vec<(String,String)> {
         KEYS => rows.extend(PROVIDERS.map(|k| (k.display_name().to_owned(), "Use Windows Credential Manager".to_owned()))),
         FORM => {
             let kind = KIND.lock().clone();
+            let models = DISCOVERED.lock();
+            if !models.is_empty() {
+                let offset = OFFSET.load(Ordering::Acquire);
+                for id in models.iter().skip(offset).take(PER_PAGE) {
+                    rows.push((id.clone(), "Select and connect".into()));
+                }
+                if models.len() > PER_PAGE {
+                    let label = if offset + PER_PAGE < models.len() { "Next models" } else { "First page" };
+                    rows.push((label.into(), format!("Page {} of {}", offset / PER_PAGE + 1, models.len().div_ceil(PER_PAGE))));
+                }
+                rows.push(("Edit connection".into(), "Return to credentials".into()));
+                return rows;
+            }
+            drop(models);
+            if let Some(k) = kind.as_ref() {
+                rows.push((k.display_name().into(), "Only this provider receives your key".into()));
+                let mut mask = "•".repeat(KEY.lock().len().min(25));
+                if TYPING_MODE.load(Ordering::Acquire) == 5 { mask.push('│'); }
+                if mask.is_empty() { mask.push_str("Paste your key here"); }
+                rows.push(("API key".into(), mask));
+                rows.push(("Find models".into(), "Verify key and list available models".into()));
+                return rows;
+            }
             let address = ADDRESS.lock().clone();
             let editing = TYPING_MODE.load(Ordering::Acquire);
             let value = |v: String, mode| if editing == mode { format!("{v}│") } else { v };
             rows.push(if let Some(kind) = kind { ("Provider".into(),kind.display_name().into()) }
                 else { ("Server URL".into(),value(if address.is_empty() { "https://host:port/v1".into() } else { address },3)) });
-            rows.push(("Model ID".into(), value(MODEL.lock().clone(),4)));
+            rows.push(("Model ID · optional".into(), value(MODEL.lock().clone(),4)));
             rows.push(("API key".into(),value("•".repeat(KEY.lock().len().min(25)),5)));
             rows.push(("Test and use".into(),"Save key in Windows Credential Manager".into()));
         }
         FORGET => {
-            rows.push(("Keep key".into(), "Return to Your AI".into()));
+            rows.push(("Keep key".into(), "Return to Intelligence".into()));
             rows.push(("Remove current key".into(), "Delete from Windows Credential Manager".into()));
         }
         REMOVE => {

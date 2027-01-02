@@ -76,7 +76,7 @@ pub(in crate::notch) fn paint(c:&mut Pixmap,scale:f32,page:usize,cfg:&AppConfig)
     let top = PANEL_TOP + HEADER_H;
     let hover = HOVER_IDX.load(Ordering::Acquire);
     let primary = (246,249,255);
-    let muted = (192,211,238);
+    let muted = (195,204,209);
     let accent = (139,210,255);
     let reg = inter(false)?;
     let bold = inter(true).unwrap_or(reg);
