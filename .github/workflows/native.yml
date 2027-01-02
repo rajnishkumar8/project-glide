@@ -17,20 +17,28 @@ jobs:
         working-directory: native
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: rustc -V
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: native -> target
-      - run: cargo test --locked -p buadive-core --lib preview_privacy
-      - run: cargo test --locked --release -p buadive-voice --lib glide_language_routing
-      - run: cargo test --locked --release -p buadive-app --bin buadive -- vault_roundtrip handy_cache_requires_verified_content live_protocol workflow_deltas workflow_windows_control
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --workspace --all-targets -- -W clippy::all
+      - run: cargo test --locked --workspace --lib
+      - run: cargo test --locked --release -p buadive-app --bin buadive -- connected_apps_groups_grok local_recommendation compact_output compact_notch_ server_addresses_are_scoped hidden_notch_window_stays_alive vault_roundtrip handy_cache_requires_verified_content live_protocol safe_reason_redacts_keys workflow_deltas workflow_windows_control every_speech_model_has_a_pinned_download
       - run: ./scripts/package.ps1
       - run: ./scripts/smoke.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: Glide-native-Windows-x64
-          path: native/dist/*
+          name: GlideForth-Windows-x64
+          path: |
+            native/dist/GlideForth-Setup.exe
+            native/dist/SHA256SUMS
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: GlideForth-UI-Previews
+          path: native/dist-previews/bar-*.png
           if-no-files-found: error

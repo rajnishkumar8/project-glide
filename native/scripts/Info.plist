@@ -3,8 +3,8 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key><string>com.buadive.app</string>
-    <key>CFBundleName</key><string>BUA Dive</string>
-    <key>CFBundleDisplayName</key><string>BUA Dive</string>
+    <key>CFBundleName</key><string>GlideForth</string>
+    <key>CFBundleDisplayName</key><string>GlideForth</string>
     <key>CFBundleExecutable</key><string>buadive</string>
     <key>CFBundleIconFile</key><string>buadive</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -13,6 +13,6 @@
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>BUA Dive listens for your spoken commands. Speech is transcribed on this Mac.</string>
+    <key>NSMicrophoneUsageDescription</key><string>GlideForth listens for your spoken commands. Speech is transcribed on this Mac.</string>
 </dict>
 </plist>

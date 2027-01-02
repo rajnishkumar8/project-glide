@@ -38,6 +38,7 @@ fn guide(kind: &ProviderKind) -> Option<&'static str> {
         Antigravity => "https://antigravity.google/download",
         Cursor => "https://cursor.com/docs/cli/installation",
         Kiro => "https://kiro.dev/docs/cli/",
+        Kilo => "https://kilo.ai/cli",
         Grok => "https://docs.x.ai/",
         Pi => "https://pi.dev/",
         _ => return None,
@@ -167,7 +168,7 @@ pub async fn ensure_llama_server() -> Result<()> {
     ensure!(
         buadive_providers::discover_dive_vision().server_exe.is_some()
             || resolve_executable("llama-server").is_some(),
-        "llama.cpp installed. Restart Project Glide to finish loading it."
+        "llama.cpp installed. Restart GlideForth to finish loading it."
     );
     Ok(())
 }
@@ -180,7 +181,7 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
             install_package(id).await?;
             ensure!(
                 resolve_executable(command).is_some(),
-                "Installed. Restart Project Glide to find it."
+                "Installed. Restart GlideForth to find it."
             );
             return Ok(format!(
                 "{} installed. Choose Sign in to connect your account.",
@@ -237,15 +238,15 @@ fn unfinished(kind: &ProviderKind, logout: bool, exit: Option<i32>) -> String {
     }
 }
 
-/// Runs the vendor's command in its own console and returns its exit code.
+/// Runs the vendor command without creating a console and returns its exit code.
 #[cfg(windows)]
 async fn account_window(
     path: std::path::PathBuf, args: Vec<&'static str>, env: std::collections::HashMap<String, String>,
 ) -> Result<Option<i32>> {
     let mut cmd = buadive_providers::discovery::spawn_cli_command(&path, &args);
     cmd.current_dir(std::env::temp_dir()).env_clear().envs(env)
-        .creation_flags(0x00000010); // CREATE_NEW_CONSOLE
-    let mut child = cmd.spawn().context("Could not open the provider window")?;
+        .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd.spawn().context("Could not start the provider command")?;
     Ok(child.wait().await?.code())
 }
 
@@ -257,7 +258,7 @@ async fn account_window(
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = std::env::temp_dir().join(format!("buadive-account-{}", buadive_core::Uuid::new_v4()));
     std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
-    let (script, status) = (dir.join("Project Glide account.command"), dir.join("status"));
+    let (script, status) = (dir.join("GlideForth account.command"), dir.join("status"));
     std::fs::write(&script, account_script(&path, &args, &env, &status))?;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
     #[cfg(target_os = "linux")]
@@ -373,7 +374,7 @@ fn auth_commands_use_the_vendor_entrypoint() {
         assert_eq!(auth_args(&kind, true).unwrap(), ["logout"]);
         assert_eq!(auth_args(&kind, false).unwrap(), ["login"]);
     }
-    for kind in [Claude, OpenCode] {
+    for kind in [Claude, OpenCode, Kilo] {
         assert_eq!(auth_args(&kind, true).unwrap(), ["auth", "logout"]);
         assert_eq!(auth_args(&kind, false).unwrap(), ["auth", "login"]);
     }
@@ -446,6 +447,7 @@ pub fn package(kind: &ProviderKind) -> Option<&'static str> {
         Codex => "@openai/codex",
         Claude => "@anthropic-ai/claude-code",
         OpenCode => "opencode-ai",
+        Kilo => "@kilocode/cli",
         _ => return None,
     })
 }

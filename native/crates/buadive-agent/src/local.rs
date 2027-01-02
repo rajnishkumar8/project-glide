@@ -152,6 +152,14 @@ fn known_desktop_app(name: &str) -> Option<&'static str> {
         "capcut" => Some("capcut"),
         "terminal" => Some("terminal"),
         "powershell" => Some("powershell"),
+        "excel" | "microsoft excel" | "ms excel" => Some("excel"),
+        "word" | "microsoft word" | "ms word" => Some("winword"),
+        "powerpoint" | "power point" | "microsoft powerpoint" | "ms powerpoint" | "ppt" => {
+            Some("powerpnt")
+        }
+        "vs code" | "vscode" | "visual studio code" => Some("code"),
+        "task manager" => Some("taskmgr"),
+        "control panel" => Some("control"),
         "dia" | "dia browser" => Some("Dia"),
         _ => None,
     }
@@ -164,7 +172,21 @@ fn is_self_app_alias(name: &str) -> bool {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    matches!(compact.as_str(), "buadive" | "buadiveexe" | "buadivecomputer")
+    matches!(
+        compact.as_str(),
+        "projectglide"
+            | "projectglideexe"
+            | "projectglidenative"
+            | "glideforth"
+            | "glideforthexe"
+            | "glidenative"
+            | "glidenativeexe"
+            | "glide"
+            | "glideexe"
+            | "buadive"
+            | "buadiveexe"
+            | "buadivecomputer"
+    )
 }
 
 /// Instant target-return / tab-switch resolver for `"go back to whatsapp"`, `"return to youtube"`,
@@ -320,6 +342,110 @@ fn switch_target_action(
     Some(("switch_tab", Value::Object(payload)))
 }
 
+#[cfg(windows)]
+pub(crate) fn browser_name(name: &str) -> Option<&'static str> {
+    match name.trim_start_matches("the ").trim_end_matches(" browser") {
+        "microsoft edge" | "edge" | "msedge" | "msedge.exe" => Some("msedge.exe"),
+        "google chrome" | "chrome" | "chrome.exe" => Some("chrome.exe"),
+        "mozilla firefox" | "firefox" | "firefox.exe" => Some("firefox.exe"),
+        _ => None,
+    }
+}
+
+// These targets have to be resolved before generic "switch to <title>"
+// and before the default-browser fallback strips the location qualifier.
+#[cfg(windows)]
+fn desktop_shortcut(cmd: &str) -> Option<(&'static str, Value)> {
+    let cmd = cmd.strip_prefix("i said ").unwrap_or(cmd).trim_end_matches(" please");
+    for prefix in ["go to ", "switch to ", "open "] {
+        if let Some((browser, site)) = cmd.strip_prefix(prefix).and_then(|s| s.split_once(" and open "))
+            && let (Some(browser), Some(url)) = (browser_name(browser), known_site_url(site))
+        {
+            return Some(("open_url", json!({"browser": browser, "url": url})));
+        }
+    }
+    let shortcut = |keys: &str, target: &str| ("hotkey", json!({"keys":keys,"desktop_scope":target}));
+    if let Some(name) = cmd.strip_prefix("open ").or_else(|| cmd.strip_prefix("launch "))
+        .or_else(|| cmd.strip_prefix("start "))
+    {
+        let name = name.strip_prefix("the ").unwrap_or(name);
+        let app = name.strip_suffix(" app").or_else(|| name.strip_suffix(" application")).unwrap_or(name);
+        if let Some(browser) = browser_name(app) {
+            return Some(("open_app", json!({"app":browser.trim_end_matches(".exe")})));
+        }
+        if app != name && let Some(alias) = known_desktop_app(app) {
+            return Some(("open_app", json!({"app":alias})));
+        }
+        for suffix in [" over here", " here", " in this browser", " in the current browser"] {
+            if let Some(site) = name.strip_suffix(suffix) {
+                return Some(("open_url", json!({"url":known_site_url(site)?,"desktop_scope":"browser"})));
+            }
+        }
+        if let Some((site, browser)) = name.rsplit_once(" in ").or_else(|| name.rsplit_once(" on ")) {
+            return Some(("open_url", json!({"url":known_site_url(site)?,"desktop_scope":browser_name(browser)?})));
+        }
+    }
+    if let Some(target) = cmd.strip_prefix("close ") {
+        if matches!(target, "this active window" | "the active window" | "active window" | "this window" | "this app") {
+            return Some(shortcut("alt+f4", "window"));
+        }
+        let target = target.strip_prefix("this ").or_else(|| target.strip_prefix("the ")).unwrap_or(target);
+        if matches!(target, "tab" | "active tab" | "current tab" | "browser tab") {
+            return Some(shortcut("ctrl+w", "browser"));
+        }
+        if let Some(browser) = target.strip_suffix(" tab") {
+            return Some(shortcut("ctrl+w", browser_name(browser)?));
+        }
+    }
+    if matches!(cmd, "active tab close it" | "active tab, close it") {
+        return Some(shortcut("ctrl+w", "browser"));
+    }
+    let target = ["go to ", "switch to ", "select ", "jump to "].iter()
+        .find_map(|prefix| cmd.strip_prefix(prefix)).unwrap_or(cmd);
+    let target = target.strip_prefix("the ").unwrap_or(target);
+    let number = target.strip_prefix("tab number ").or_else(|| target.strip_prefix("tab "))
+        .or_else(|| target.strip_suffix(" tab"))?;
+    let keys = match number {
+        "first" | "one" | "1" | "1st" => "ctrl+1",
+        "second" | "two" | "2" | "2nd" => "ctrl+2",
+        "third" | "three" | "3" | "3rd" => "ctrl+3",
+        "fourth" | "four" | "4" | "4th" => "ctrl+4",
+        "fifth" | "five" | "5" | "5th" => "ctrl+5",
+        "sixth" | "six" | "6" | "6th" => "ctrl+6",
+        "seventh" | "seven" | "7" | "7th" => "ctrl+7",
+        "eighth" | "eight" | "8" | "8th" => "ctrl+8",
+        "last" => "ctrl+9",
+        "next" => "ctrl+tab",
+        "previous" | "prev" => "ctrl+shift+tab",
+        _ => return None,
+    };
+    Some(shortcut(keys, "browser"))
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_final_offline_commands() {
+    for (phrase, field, value) in [
+        ("Okay now open Paint app.", "app", "paint"),
+        ("Open Microsoft Edge", "app", "msedge"),
+        ("Go to Microsoft Edge and open LinkedIn", "browser", "msedge.exe"),
+        ("Open LinkedIn over here", "desktop_scope", "browser"),
+        ("Open LinkedIn in Microsoft Edge", "desktop_scope", "msedge.exe"),
+        ("Close this Chrome browser tab", "desktop_scope", "chrome.exe"),
+        ("Close this active window", "keys", "alt+f4"),
+        ("I said active tab close it", "keys", "ctrl+w"),
+        ("Go to tab three", "keys", "ctrl+3"),
+        ("Switch to the second tab", "keys", "ctrl+2"),
+        ("Go to the last tab", "keys", "ctrl+9"),
+    ] {
+        let (_, args) = launch_with_catalog_state(phrase, true, None).unwrap_or_else(|| panic!("{phrase}"));
+        assert_eq!(args[field], value, "{phrase}");
+    }
+    for phrase in ["tab nine", "go to home tab", "close this chrome tab and send", "don't close this tab"] {
+        assert!(desktop_shortcut(phrase).is_none());
+    }
+}
+
 pub fn launch_with_catalog_state(
     goal: &str,
     is_final: bool,
@@ -342,13 +468,19 @@ pub fn launch_with_catalog_state(
     if let Some(args) = desktop_command(&cmd) {
         return is_final.then_some(("window_control", args));
     }
+    #[cfg(windows)]
+    if is_final && let Some(action) = desktop_shortcut(&cmd) {
+        return Some(action);
+    }
     if let Some(action) = switch_target_action(&cmd, is_final, apps) {
         return Some(action);
     }
     // CRITICAL: instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl+w)
-    // MUST ONLY fire on a finalized utterance! On a live partial ("Now go back."), the user may
-    // still be saying "...to WhatsApp", so firing alt+left mid-sentence breaks the current tab!
-    if let Some(action) = instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten()) {
+    // and window actions ("close paint", "minimize chrome") MUST ONLY fire on a finalized utterance!
+    if let Some(action) = instant_scroll(&cmd)
+        .or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten())
+        .or_else(|| is_final.then(|| instant_window_action(&cmd)).flatten())
+    {
         return Some(action);
     }
     // Finalized bare well-known site/app utterance (e.g. user says "LinkedIn." or "Excalidraw."
@@ -465,6 +597,9 @@ pub fn launch_with_catalog_state(
             Some(("open_app", json!({"app": app_key})))
         }
         _ => {
+            if let Some(app_key) = known_desktop_app(name) {
+                return Some(("open_app", json!({"app": app_key})));
+            }
             // Direct bare domain like "excalidraw.com", "krea.ai", "rust-lang.org"
             if !name.contains(char::is_whitespace)
                 && [".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv", ".so"]
@@ -606,11 +741,19 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "press escape" | "hit escape" | "click escape" | "deselect" => {
             Some(("hotkey", json!({"keys": "escape"})))
         }
-        "volume up" | "turn up the volume" | "turn volume up" | "louder" => {
+        "volume up" | "turn up volume" | "turn up the volume" | "turn volume up"
+        | "increase volume" | "increase the volume" | "raise volume" | "louder" => {
             Some(("hotkey", json!({"keys": "volume_up"})))
         }
-        "volume down" | "turn down the volume" | "turn volume down" | "quieter" => {
+        "volume down" | "turn down volume" | "turn down the volume" | "turn volume down"
+        | "decrease volume" | "decrease the volume" | "lower volume" | "quieter" => {
             Some(("hotkey", json!({"keys": "volume_down"})))
+        }
+        "mute audio" | "mute sound" | "mute volume" | "mute system" | "mute pc"
+        | "mute laptop" | "mute computer" | "mute speakers" | "toggle mute"
+        | "unmute audio" | "unmute sound" | "unmute volume" | "unmute system"
+        | "unmute pc" | "unmute laptop" | "unmute computer" | "unmute speakers" => {
+            Some(("hotkey", json!({"keys": "volume_mute"})))
         }
         "next song" | "next track" | "skip song" | "skip track" => {
             Some(("hotkey", json!({"keys": "media_next"})))
@@ -618,11 +761,106 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "previous song" | "previous track" | "last song" => {
             Some(("hotkey", json!({"keys": "media_prev"})))
         }
-        "minimize" | "minimize window" | "minimize this" | "minimize this window" => {
+        "minimize" | "minimize window" | "minimize this" | "minimize this window" | "minimize it" => {
             Some(("window_control", json!({"action": "minimize", "title": ""})))
         }
-        "maximize" | "maximize window" | "maximize this" | "maximize this window" => {
+        "maximize" | "maximize window" | "maximize this" | "maximize this window" | "maximize it" => {
             Some(("window_control", json!({"action": "maximize", "title": ""})))
+        }
+        "restore" | "restore window" | "restore this" | "restore this window"
+        | "unmaximize" | "unminimize" => {
+            Some(("window_control", json!({"action": "restore", "title": ""})))
+        }
+        "close window" | "close this window" | "close this app" | "close app"
+        | "close current window" => {
+            Some(("window_control", json!({"action": "close", "title": ""})))
+        }
+        _ => None,
+    }
+}
+
+/// Offline, zero-AI-quota window management for finalized commands naming a target window/app:
+/// `"close paint"`, `"exit notepad"`, `"minimize chrome"`, `"maximize excel"`,
+/// `"restore calculator"`, `"focus vscode"`, `"bring up terminal"`.
+fn instant_window_action(cmd: &str) -> Option<(&'static str, Value)> {
+    let (action, raw) = if let Some(t) = cmd
+        .strip_prefix("close ")
+        .or_else(|| cmd.strip_prefix("exit "))
+        .or_else(|| cmd.strip_prefix("quit "))
+    {
+        ("close", t)
+    } else if let Some(t) = cmd.strip_prefix("minimize ") {
+        ("minimize", t)
+    } else if let Some(t) = cmd.strip_prefix("maximize ") {
+        ("maximize", t)
+    } else if let Some(t) = cmd
+        .strip_prefix("restore ")
+        .or_else(|| cmd.strip_prefix("unminimize "))
+    {
+        ("restore", t)
+    } else if let Some(t) = cmd
+        .strip_prefix("focus ")
+        .or_else(|| cmd.strip_prefix("bring up "))
+        .or_else(|| cmd.strip_prefix("switch window to "))
+    {
+        ("focus", t)
+    } else {
+        return None;
+    };
+
+    let mut target = raw.trim();
+    if target.is_empty()
+        || target.contains(" and ")
+        || target.contains(" then ")
+        || target.contains(", ")
+    {
+        return None;
+    }
+    for prefix in ["the ", "my "] {
+        if let Some(s) = target.strip_prefix(prefix) {
+            target = s.trim();
+        }
+    }
+    loop {
+        let before = target;
+        for suffix in [" window", " app", " please"] {
+            if let Some(s) = target.strip_suffix(suffix) {
+                target = s.trim();
+            }
+        }
+        if target == before {
+            break;
+        }
+    }
+    if target.len() < 2
+        || is_self_app_alias(target)
+        || matches!(
+            target,
+            "it" | "that" | "this" | "tab" | "this tab" | "current tab" | "tabs" | "all"
+                | "all windows" | "menu" | "popup" | "dialog" | "modal" | "panel"
+                | "sidebar" | "dropdown" | "notification" | "ad" | "ads" | "overlay"
+        )
+    {
+        return None;
+    }
+    // A browser page is never a window title. In particular, a failed tab
+    // close must not degrade into closing the entire browser window.
+    if target.split_whitespace().any(|word| matches!(word, "tab" | "tabs" | "page" | "pages")) {
+        return None;
+    }
+    // Keep "close <site/app>" safe for compound sub-page clauses like "close video on youtube".
+    if target.contains(" on ") || target.contains(" in ") || target.contains(" of ") {
+        return None;
+    }
+    Some(("window_control", json!({"action": action, "title": target})))
+}
+
+/// Fallback system-mute hotkey when bare `"mute"` / `"unmute"` wasn't already claimed by a
+/// media-player button (like YouTube's in-player `m` toggle). Zero AI quota, works offline.
+pub fn global_mute(goal: &str) -> Option<(&'static str, Value)> {
+    match command(goal).as_str() {
+        "mute" | "unmute" | "mute it" | "unmute it" => {
+            Some(("hotkey", json!({"keys": "volume_mute"})))
         }
         _ => None,
     }
@@ -1152,7 +1390,13 @@ pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<Lo
 /// visible enabled UIA button (e.g. `"show full message"`, `"click show full message"`).
 pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let cmd = command(goal);
-    let raw = cmd
+    if snap.is_excluded_window { return None; }
+    let navigation = cmd.strip_prefix("i said ").unwrap_or(&cmd);
+    let named_tab = navigation.strip_prefix("go to ")
+        .or_else(|| navigation.strip_prefix("select "))
+        .and_then(|name| name.strip_suffix(" tab"))
+        .map(|name| name.strip_prefix("the ").unwrap_or(name));
+    let raw = named_tab.unwrap_or_else(|| cmd
         .strip_prefix("click on ")
         .or_else(|| cmd.strip_prefix("click the "))
         .or_else(|| cmd.strip_prefix("click "))
@@ -1160,18 +1404,19 @@ pub(crate) fn click_visible_button(goal: &str, snap: &UiSnapshot) -> Option<Loca
         .or_else(|| cmd.strip_prefix("press "))
         .or_else(|| cmd.strip_prefix("tap the "))
         .or_else(|| cmd.strip_prefix("tap "))
-        .unwrap_or(&cmd)
+        .unwrap_or(&cmd))
         .trim();
     let target = raw
         .strip_suffix(" button")
         .or_else(|| raw.strip_suffix(" btn"))
         .unwrap_or(raw)
         .trim();
-    if target.len() < 4 || target.contains(" and ") || target.contains(" then ") {
+    if target.len() < (if named_tab.is_some() { 2 } else { 4 }) || target.contains(" and ") || target.contains(" then ") {
         return None;
     }
     let mut matches = snap.nodes.iter().filter(|n| {
         matches!(n.role.as_str(), "btn" | "link" | "tab")
+            && (named_tab.is_none() || n.role != "btn")
             && n.is_enabled
             && !n.is_protected
             && !n.rect.is_empty()
@@ -1580,6 +1825,74 @@ mod tests {
     }
 
     #[test]
+    fn offline_window_and_audio_commands_stay_local_and_safe() {
+        let final_ev = |s: &str| buadive_core::SteerEvent::voice_final(s, s.split_whitespace().count().max(1));
+        let partial = |s: &str| buadive_core::SteerEvent::voice_partial(s, s, s.split_whitespace().count().max(1));
+
+        // Common apps launch offline without AI
+        assert_eq!(early_launch(&final_ev("Open Excel"), None).unwrap().args["app"], "excel");
+        assert_eq!(early_launch(&final_ev("Open Word"), None).unwrap().args["app"], "winword");
+        assert_eq!(early_launch(&final_ev("Open PowerPoint"), None).unwrap().args["app"], "powerpnt");
+        assert_eq!(early_launch(&final_ev("Open VS Code"), None).unwrap().args["app"], "code");
+
+        // Close / exit / quit / minimize / maximize / restore / focus stay offline
+        let close_paint = early_launch(&final_ev("Close Paint."), None).unwrap();
+        assert_eq!(close_paint.tool, "window_control");
+        assert_eq!(close_paint.args, json!({"action": "close", "title": "paint"}));
+        assert!(!close_paint.has_trailing_clause);
+
+        let exit_np = early_launch(&final_ev("Exit the Notepad app please"), None).unwrap();
+        assert_eq!(exit_np.args, json!({"action": "close", "title": "notepad"}));
+
+        assert_eq!(
+            early_launch(&final_ev("Minimize Chrome"), None).unwrap().args,
+            json!({"action": "minimize", "title": "chrome"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Maximize Excel"), None).unwrap().args,
+            json!({"action": "maximize", "title": "excel"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Restore Calculator"), None).unwrap().args,
+            json!({"action": "restore", "title": "calculator"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Restore"), None).unwrap().args,
+            json!({"action": "restore", "title": ""})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Close window"), None).unwrap().args,
+            json!({"action": "close", "title": ""})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Focus VS Code"), None).unwrap().args,
+            json!({"action": "focus", "title": "vs code"})
+        );
+        assert_eq!(
+            early_launch(&final_ev("Bring up Terminal"), None).unwrap().args,
+            json!({"action": "focus", "title": "terminal"})
+        );
+
+        // Volume & mute work offline everywhere
+        assert_eq!(early_launch(&final_ev("Increase volume"), None).unwrap().args["keys"], "volume_up");
+        assert_eq!(early_launch(&final_ev("Lower volume"), None).unwrap().args["keys"], "volume_down");
+        assert_eq!(early_launch(&final_ev("Mute audio"), None).unwrap().args["keys"], "volume_mute");
+        assert_eq!(early_launch(&final_ev("Unmute system"), None).unwrap().args["keys"], "volume_mute");
+        assert_eq!(global_mute("Mute"), Some(("hotkey", json!({"keys": "volume_mute"}))));
+        assert_eq!(global_mute("Unmute it."), Some(("hotkey", json!({"keys": "volume_mute"}))));
+
+        // Safety guards: tab close keeps ctrl+w, partials/self/compounds/UI overlays do not misfire
+        assert_eq!(early_launch(&final_ev("Close tab"), None).unwrap().args["keys"], key("w"));
+        assert!(early_launch(&partial("Close Paint"), None).is_none());
+        assert!(early_launch(&final_ev("Close GlideForth"), None).is_none());
+        assert!(launch_with_catalog_state("Close Paint and open Notepad", true, None).is_none());
+        let compound = early_launch(&final_ev("Close Paint and open Notepad"), None).unwrap();
+        assert_eq!(compound.args, json!({"action": "close", "title": "paint"}));
+        assert!(compound.has_trailing_clause);
+        assert!(early_launch(&final_ev("Close popup"), None).is_none());
+    }
+
+    #[test]
     fn arabic_commands_use_the_same_local_actions() {
         let event = |text: &str| buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count());
         for (text, tool, trailing) in [
@@ -1819,4 +2132,27 @@ fn desktop_commands_wait_for_complete_speech() {
         assert!(launch_with_catalog_state(phrase, false, None).is_none());
     }
     assert!(desktop_command("do not go to workspace two").is_none());
+}
+
+#[test]
+fn tab_navigation_requires_one_visible_unprotected_match() {
+    let mut snap = UiSnapshot::default();
+    let mut node = buadive_uia::UiNode::default();
+    node.role = "link".into();
+    node.name = "Home".into();
+    node.id = "e42".into();
+    node.is_enabled = true;
+    node.rect.right = 120;
+    node.rect.bottom = 36;
+    snap.nodes.push(node.clone());
+    for phrase in ["Go to Home tab", "I said go to the home tab."] {
+        assert_eq!(click_visible_button(phrase, &snap).unwrap().args["id"], "e42");
+    }
+    snap.nodes.push(node);
+    assert!(click_visible_button("Go to Home tab", &snap).is_none());
+    snap.nodes.pop();
+    snap.nodes[0].is_protected = true;
+    assert!(click_visible_button("Go to Home tab", &snap).is_none());
+    assert!(instant_window_action("close this github page").is_none());
+    assert!(instant_window_action("close this chrome browser tab open linkedin").is_none());
 }

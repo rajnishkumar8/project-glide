@@ -60,7 +60,13 @@ impl SandboxHandle {
             uuid::Uuid::new_v4()
         ));
 
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command
             .arg("sandbox-window")
             .arg("--state-file")
             .arg(&state_file)

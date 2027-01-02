@@ -916,6 +916,9 @@ fn run_continuous_listening(
                             // Keep the whole completed phrase when deciding whether
                             // an active task should be interrupted. A three-word
                             // prefix can lose the action in "and then please open…".
+                            #[cfg(windows)]
+                            let (decision, signal) = steerer.preview_speech(&steerer_input);
+                            #[cfg(not(windows))]
                             let (decision, signal) = steerer.on_partial_adaptive(
                                 &steerer_input, cfg!(target_os = "linux"),
                             );
@@ -1066,7 +1069,7 @@ fn run_continuous_listening(
                             applied_replacements: Vec::new(),
                         }
                     };
-                    let chosen = corr.corrected;
+                    let chosen = strip_repeated_acknowledgement(&corr.corrected).to_owned();
                     #[cfg(not(target_os = "linux"))]
                     {
                         tracing::info!(
@@ -1461,6 +1464,28 @@ fn same_transcript(a: &str, b: &str) -> bool {
 }
 
 #[test]
+fn speech_preview_never_starts_a_fragment_or_drops_a_correction() {
+    let mut s = IncrementalWordSteerer::new(3);
+    for prefix in ["This doesn't look ", "Every column and ", "Open Excel."] {
+        assert!(matches!(s.preview_speech(prefix).0, SteerDecision::PrepareSession { .. }));
+        assert_eq!(s.preview_speech(prefix).0, SteerDecision::None);
+        assert!(!s.has_started());
+        let full = format!("{prefix}please check the formatting");
+        let fin = s.finalize_utterance(&full).unwrap();
+        assert!(fin.is_initial && fin.text_changed);
+        assert_eq!(fin.full, full.trim().replace("  ", " "));
+    }
+    assert!(matches!(s.preview_speech("Stop.").0, SteerDecision::Stop { .. }));
+    #[cfg(windows)]
+    assert!(matches!(s.preview_speech("Wait").0, SteerDecision::Hold { .. }));
+    assert!(is_filler_noise("Thank you."));
+    assert!(is_filler_noise("Thank you. Thank you. Thank you."));
+    assert!(is_filler_noise("THANKS for watching!"));
+    assert!(!is_filler_noise("Thank you, open a new workbook"));
+    assert!(!is_filler_noise("Type thank you"));
+}
+
+#[test]
 fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(same_transcript("Like this video.", "like this video"));
     assert!(!same_transcript("play this video", "pause this video"));
@@ -1476,18 +1501,75 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(!is_cancel_command("Отмени.") && !is_cancel_command("Отмени последнее действие"));
 }
 
+// Whisper can prepend a loop of acknowledgements to the next real request.
+// Only trim a repeated prefix at the start, never text inside a dictation.
+fn strip_repeated_acknowledgement(text: &str) -> &str {
+    let mut rest = text.trim_start();
+    let mut count = 0;
+    while rest.get(..9).is_some_and(|p| p.eq_ignore_ascii_case("thank you")) {
+        let tail = &rest[9..];
+        if !tail.starts_with([' ', '.', ',', '!']) { break; }
+        count += 1;
+        rest = tail.trim_start_matches([' ', '.', ',', '!']);
+    }
+    if count >= 2 && !rest.is_empty() { rest } else { text }
+}
+
+#[test]
+fn keep_real_request_after_decoder_loop() {
+    assert_eq!(strip_repeated_acknowledgement("Thank you. Thank you. Open Paint."), "Open Paint.");
+    assert_eq!(strip_repeated_acknowledgement("Type thank you. Thank you."), "Type thank you. Thank you.");
+}
+
+// Match an entire news sign-off only. A station name, a Korean request
+// or a quote embedded in a dictation must never trigger this filter.
+fn broadcast_signoff(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['.', '!', '。']).trim();
+    let Some(body) = text.strip_suffix("입니다") else { return false };
+    let compact: String = body.split_whitespace().collect();
+    let Some((station, reporter)) = compact.split_once("뉴스") else { return false };
+    matches!(station.to_ascii_uppercase().as_str(), "MBC" | "KBS" | "SBS" | "JTBC" | "YTN" | "연합" | "엠비씨")
+        && (2..=5).contains(&reporter.chars().count())
+        && reporter.chars().all(|c| ('가'..='힣').contains(&c))
+}
+
+#[test]
+fn filter_broadcast_signoffs_without_suppressing_korean_requests() {
+    for noise in ["MBC 뉴스 김성현입니다.", "MBC 뉴스 김아리입니다.", "KBS뉴스 이지은입니다",
+        "Thank you. Thank you. MBC 뉴스 김성현입니다."] {
+        assert!(is_filler_noise(noise), "{noise}");
+    }
+    for request in ["MBC 뉴스 열어줘", "Open MBC News", "Type MBC 뉴스 김성현입니다.",
+        "Translate MBC 뉴스 김성현입니다.", "MBC 뉴스 김성현입니다. 이 문장을 번역해줘"] {
+        assert!(!broadcast_signoff(request), "{request}");
+    }
+}
+
 fn is_filler_noise(text: &str) -> bool {
-    !crate::steerer::has_actionable_text(text)
+    if broadcast_signoff(strip_repeated_acknowledgement(text)) { return true; }
+    // Common isolated decoder hallucinations in pauses. Keep quoted text,
+    // dictation and requests that continue after an acknowledgement.
+    let normalized = text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()))
+        .filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    let repeated = normalized.trim_start_matches("thank you ").trim();
+    matches!(repeated, "thank you" | "thanks")
+        || matches!(normalized.as_str(), "thank you" | "thanks" | "thanks for watching" | "thank you for watching")
+        || !crate::steerer::has_actionable_text(text)
 }
 
 /// Live diagnostic probe for `buadive test-mic`: opens default WASAPI input, records `duration_ms`,
 /// resamples to 16 kHz, and reports device info, sample count, ambient/peak RMS, and Silero neural VAD probabilities.
 pub fn probe_microphone(duration_ms: u64) -> Result<String> {
+    probe_selected_microphone(None, duration_ms)
+}
+
+pub fn probe_selected_microphone(name: Option<&str>, duration_ms: u64) -> Result<String> {
     let cfg = buadive_core::VoiceConfig::default();
-    let host = cpal::default_host();
-    let device = host
-        .default_input_device()
-        .ok_or_else(|| anyhow!("no default microphone found"))?;
+    let device = select_input_device(name)?;
+    if let Some(expected) = name.filter(|v| !v.trim().is_empty()) {
+        anyhow::ensure!(device.name().ok().as_deref() == Some(expected), "Selected microphone disconnected");
+    }
     let dev_name = device.name().unwrap_or_else(|_| "Default Mic".into());
     let (stream_cfg, sample_fmt) = open_default_input_config(&device)?;
     let (pcm_tx, pcm_rx) = mpsc::sync_channel::<Vec<f32>>(256);

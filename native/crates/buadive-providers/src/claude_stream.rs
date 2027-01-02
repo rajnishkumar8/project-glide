@@ -14,7 +14,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 /// Shell-safe single-line base system prompt (no quotes/pipes/newlines so Windows `cmd.exe`
 /// `.cmd` shims pass it verbatim while replacing Claude Code's heavy coding prompt).
 pub(crate) fn compact_base_prompt() -> String {
-    format!("You are Project Glide, a fast {} desktop automation planner. Reply only with one raw JSON object. Never call built-in CLI tools.", buadive_core::paths::OS)
+    format!("Generate JSON action plans for the external GlideForth {} desktop executor. Reply only with one raw JSON object. Never call built-in CLI tools.", buadive_core::paths::OS)
 }
 
 /// Matches the harness, which starts a new session after this many turns.

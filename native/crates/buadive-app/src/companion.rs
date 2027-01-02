@@ -440,7 +440,7 @@ impl CompanionState {
             network_summary: Some("Online · 24 ms".into()),
             preview_startup: None,
             active_lens_label: None,
-            speech_model: SpeechModel::Cohere2Nano,
+            speech_model: SpeechModel::WhisperUrdu,
             speech_installed: true,
             live_word_steer: true,
             text_session: buadive_voice::next_session(),
@@ -1399,13 +1399,15 @@ fn speech_label(model: SpeechModel) -> &'static str {
 
 fn speech_help(model: SpeechModel) -> &'static str {
     match model {
-        SpeechModel::Cohere2Nano => "Recommended main model · 14 languages, runs locally",
+        SpeechModel::ParakeetTdt => "Reuses your existing Handy Parakeet TDT model (EN + EU)",
+        SpeechModel::WhisperUrdu => "99 languages · Hindi, Hinglish, Urdu, Bengali, Tamil, English",
+        SpeechModel::WhisperLargeV3Turbo => "99 languages · Best speed & accuracy for Indian speech",
+        SpeechModel::WhisperMedium => "99 languages · High accuracy (larger CPU model)",
+        SpeechModel::Cohere2Nano => "Fast · 14 languages (no Hindi or Indian languages)",
         SpeechModel::GigaAm => "Russian + English, runs locally",
-        SpeechModel::Qwen3Asr => "Indonesian + English, runs locally",
-        SpeechModel::WhisperUrdu => "Choose Hindi, English or automatic detection for mixed speech in Voice settings",
-        SpeechModel::ParakeetTdt => "Checks your Handy cache before downloading",
+        SpeechModel::Qwen3Asr => "Indonesian, Chinese + English, runs locally",
         SpeechModel::ParakeetUltra => "Romanian + 24 European languages, runs locally",
-        SpeechModel::Moonshine => "Legacy English model (retired — Cohere 2 Nano recommended)",
+        SpeechModel::Moonshine => "Legacy English model",
     }
 }
 
@@ -1445,7 +1447,7 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
             let fade = ((t - 0.84) / 0.52).clamp(0., 1.);
             center = center.child(crate::art::light(content_width.min(600.), light))
                 .child(crate::art::signature(write))
-                .child(text("Project Glide").font(inter_style(if small { 42. } else { 54. }, 610.).lh(62.)).color(text_primary()).opacity(fade))
+                .child(text("GlideForth").font(inter_style(if small { 42. } else { 54. }, 610.).lh(62.)).color(text_primary()).opacity(fade))
                 .child(note("Speak or type a task. You can step in at any time.").opacity(fade))
                 .child(el().h(16.))
                 .child(next("Get started", "intro-go", 1));
@@ -1488,7 +1490,7 @@ fn welcome(s: &CompanionState, page: usize, k: &Kit, window: (f32, f32)) -> El {
                 .child(row().w_full().flex_wrap().gap(12.).center()
                     .child(Button::new("Choose model").variant(ButtonVariant::Neutral).control_size(ControlSize::Large)
                         .on_press(|s: &mut CompanionState| s.finish_setup(true)).build(k).key("choose-model"))
-                    .child(Button::new("Open Project Glide").variant(ButtonVariant::Contrast).control_size(ControlSize::Large)
+                    .child(Button::new("Open GlideForth").variant(ButtonVariant::Contrast).control_size(ControlSize::Large)
                         .on_press(|s: &mut CompanionState| s.finish_setup(false)).build(k).key("finish")));
         }
     }
@@ -1792,7 +1794,7 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     let brand = row().key("sidebar-brand").w_full().h(72.).px(20.).gap(9.)
         .window_drag().items_center()
         .child(crate::art::sidebar_mark(34.))
-        .child(text("Project Glide").font(inter_style(18., 620.).lh(24.)).color(text_primary()))
+        .child(text("GlideForth").font(inter_style(18., 620.).lh(24.)).color(text_primary()))
         .child(pill_badge(APP_SHORT_VERSION, text_muted()));
 
     let model = row().key("sidebar-model").w_full().h(56.).px(11.).gap(8.)
@@ -1909,7 +1911,7 @@ fn build_sidebar(s: &CompanionState, k: &Kit, blurred: bool) -> El {
     let feedback_button = row().key("sidebar-feedback").w_full()
         .h(36.).px(10.).gap(9.).radius(9.).items_center().hover(bg_hover())
         .role("button").label("Feedback / Complaints")
-        .help("Open the Project Glide feedback & complaints form in your default browser.")
+        .help("Open the GlideForth feedback & complaints form in your default browser.")
         .on_press(|s: &mut CompanionState| {
             s.menu_open = false;
             if s.deps.is_some() {
@@ -2501,11 +2503,11 @@ fn build_models_pane(s: &CompanionState, k: &Kit, stack: bool) -> El {
                 section_card("App updates", col().w_full().gap(16.)
                     .child(row().w_full().items_center().gap(12.)
                         .child(crate::art::sidebar_mark(30.))
-                        .child(text("Project Glide").font(inter_style(16., 560.)).color(text_primary()))
+                        .child(text("GlideForth").font(inter_style(16., 560.)).color(text_primary()))
                         .child(pill_badge(concat!("Version ", env!("CARGO_PKG_VERSION")), text_muted())))
                     .child(field_label(if s.checking { "Checking GitHub…" } else { &s.update_status }))
                     .child(field_label(if ready && busy { "Finish your task and turn off the microphone to restart." }
-                        else { "Project Glide checks every six hours and installs updates when you quit." }))
+                        else { "GlideForth checks every six hours and installs updates when you quit." }))
                     .child(row().child(Button::new(if ready { "Install and restart" } else { "Check now" })
                         .disabled(s.checking || (ready && busy)).variant(ButtonVariant::Contrast)
                         .on_press(|s: &mut CompanionState| if crate::updates::ready() {s.restart_for_update()} else {s.check_updates()})
@@ -2597,6 +2599,7 @@ fn model_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
         .unwrap_or(0);
 
     let providers = Select::options("provider-picker", ProviderKind::all().iter()
+        .filter(|kind| picker_connection(s, kind))
         .map(|p| SelectOption::new(p.id(), p.short_name())))
         .label("Provider").current(Some(s.cfg_snapshot.provider.id()))
         .appearance(SelectAppearance::Field).fill().match_trigger_width().control_size(ControlSize::Large)
@@ -3065,9 +3068,23 @@ fn ultra_fast_card(
     card
 }
 
+// One product entry. Preserve the selected connection, including its account,
+// when it is temporarily offline. Both transports remain manageable below.
+fn picker_connection(s: &CompanionState, kind: &ProviderKind) -> bool {
+    if !matches!(kind, ProviderKind::Grok | ProviderKind::Cursor) {
+        return true;
+    }
+    if matches!(s.cfg_snapshot.provider, ProviderKind::Grok | ProviderKind::Cursor) {
+        return s.cfg_snapshot.provider == *kind;
+    }
+    let agent = s.providers.iter().any(|p| p.kind == ProviderKind::Cursor && p.installed);
+    *kind == if agent { ProviderKind::Cursor } else { ProviderKind::Grok }
+}
+
 fn provider_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
     let mut roster = col().w_full();
     for p in &s.providers {
+        if !picker_connection(s, &p.kind) { continue; }
         let (status, color) = if p.kind.is_byok() {
             ("Built in", text_muted())
         } else if p.needs_update().is_some() {
@@ -3088,6 +3105,14 @@ fn provider_settings(s: &CompanionState, k: &Kit, stack: bool) -> El {
         let summary = if stack { summary.w_full() } else { summary.grow(1.).shrink().min_w(0.) };
         let actions = row().items_center().gap(12.).flex_wrap()
             .child(pill_badge(status, color)).child(accounts::controls(s, p, k, "roster"));
+        let actions = if matches!(p.kind, ProviderKind::Grok | ProviderKind::Cursor) {
+            if let Some(other) = s.providers.iter().find(|v| v.kind != p.kind
+                && matches!(v.kind, ProviderKind::Cursor | ProviderKind::Grok) && v.installed) {
+                let label = if other.kind == ProviderKind::Cursor { "Cursor agent" } else { "Grok CLI" };
+                actions.child(text(label).font(inter_style(12.,500.)).color(text_muted()))
+                    .child(accounts::controls(s, other, k, "alternate-grok"))
+            } else { actions }
+        } else { actions };
         let line = if stack { col().child(summary).child(actions.w_full()) }
             else { row().items_center().child(summary).child(actions) };
         roster = roster.child(line.key(format!("roster-{}", p.id))
@@ -3142,8 +3167,9 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
                             return;
                         }
                         let key = api.gemini_api_key.clone();
+                        let live_model = cfg.live_model.clone();
                         d.voice.stop_listening();
-                        if let Err(e) = crate::gemini_live::start(key, cfg.voice.input_device.clone(), d.hub.clone()) {
+                        if let Err(e) = crate::gemini_live::start(key, live_model, cfg.voice.input_device.clone(), d.hub.clone()) {
                             s.toast = Some(e.to_string());
                         }
                     }
@@ -3339,7 +3365,7 @@ fn voice_settings(s: &CompanionState, k: &Kit, stack: bool, overlays: &mut Vec<E
     let voice_card = voice_card.child(toggle_row(
         "Filter side conversations with Jev",
         &format!(
-            "When the intended listener is unclear, Project Glide sends the final transcript to TypeSafe. Usage charges may apply. {}",
+            "When the intended listener is unclear, GlideForth sends the final transcript to TypeSafe. Usage charges may apply. {}",
             if s.deps.is_some() && buadive_providers::jev::is_configured() {
                 "Manage the key under Providers."
             } else {
@@ -4253,7 +4279,7 @@ fn handle_close_request(s: &mut CompanionState, _tx: &mut Tx) -> CloseResponse {
 }
 
 /// Applies the executable's embedded BUA PNG icon (`buadive.ico` resource #1) to our Win32 window
-/// so the Windows taskbar and Alt-Tab switcher show the crisp Project Glide logo instead of a generic exe icon.
+/// so the Windows taskbar and Alt-Tab switcher show the crisp GlideForth logo instead of a generic exe icon.
 #[cfg(windows)]
 fn apply_window_icon_from_exe() {
     use windows::core::{w, PCWSTR};
@@ -4264,7 +4290,7 @@ fn apply_window_icon_from_exe() {
         WM_SETICON,
     };
     unsafe {
-        let hwnd = FindWindowW(PCWSTR::null(), w!("Project Glide")).unwrap_or_default();
+        let hwnd = FindWindowW(PCWSTR::null(), w!("GlideForth")).unwrap_or_default();
         if hwnd.0.is_null() {
             return;
         }
@@ -4284,6 +4310,7 @@ fn apply_window_icon_from_exe() {
 }
 
 /// Launches the pure-Rust GPU-rendered Rune Companion App window.
+#[cfg_attr(windows, allow(dead_code))]
 pub fn run_rune_companion(deps: Arc<AppDeps>) {
     // Rune's default fast exit ends the process via TerminateProcess/_exit without returning
     // from `App::run()`, which would skip `updates::finish()`, hotkey cleanup, and instance release.
@@ -4292,7 +4319,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         fonts: FONTS,
         families: FAMILIES,
         ..AppSpec::new(
-            "Project Glide",
+            "GlideForth",
             (1140.0, 720.0),
             CompanionState::preview_demo,
             view,
@@ -4329,6 +4356,9 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
         .on_ready(move |_| {
             #[cfg(windows)]
             apply_window_icon_from_exe();
+            #[cfg(windows)]
+            ready_handle.hide();
+            #[cfg(not(windows))]
             if ready_deps.start_in_background && crate::notch::tray_ready() {
                 ready_handle.hide();
             }
@@ -4445,6 +4475,7 @@ pub fn run_rune_companion(deps: Arc<AppDeps>) {
                         .swap(false, Ordering::SeqCst)
                         | pulse_deps.instance.open_requested();
 
+                    #[cfg(not(windows))]
                     if open_req {
                         let requested = crate::notch::SETTINGS_REQUEST.swap(0, Ordering::AcqRel);
                         pulse_handle.open();
@@ -4692,7 +4723,7 @@ mod tests {
 
     fn runtime(close_to_tray: bool) -> rune::Runtime<CompanionState> {
         let app = App::new(AppSpec::new(
-            "Project Glide test",
+            "GlideForth test",
             (1140.0, 720.0),
             CompanionState::preview_demo,
             view,
@@ -4932,8 +4963,8 @@ mod tests {
         state.settings_page = 1;
         let mut rt = preview_runtime(state, (1140., 720.), 1.);
         rt.frame(0.);
-        assert_eq!(rt.state.speech_model, SpeechModel::Cohere2Nano);
-        // Primary buttons show exact model names + bracketed languages; Moonshine is retired from primary chips.
+        assert_eq!(rt.state.speech_model, SpeechModel::WhisperUrdu);
+        // Primary buttons show India + Handy models; Moonshine is retired from primary chips.
         for model in SpeechModel::PRIMARY {
             assert!(
                 rt.find(&format!("speech-{}", model.languages())).is_some(),
@@ -4948,12 +4979,12 @@ mod tests {
         // Selecting Moonshine via the Legacy models dropdown still works cleanly.
         rt.click_by_role("combobox", "Legacy models");
         rt.frame(0.25);
-        rt.click_by_role("option", "Moonshine Medium (English) · Retired");
+        rt.click_by_role("option", "Moonshine Medium (EN) · Retired");
         rt.frame(0.1);
         assert_eq!(rt.state.speech_model, SpeechModel::Moonshine);
-        // Clicking Cohere switches right back to main.
-        rt.click(&format!("speech-{}", SpeechModel::Cohere2Nano.languages()));
-        assert_eq!(rt.state.speech_model, SpeechModel::Cohere2Nano);
+        // Clicking Whisper Small switches right back to main.
+        rt.click(&format!("speech-{}", SpeechModel::WhisperUrdu.languages()));
+        assert_eq!(rt.state.speech_model, SpeechModel::WhisperUrdu);
     }
 
     #[test]

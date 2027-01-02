@@ -53,7 +53,7 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
         &["mic", "mik", "mikrofon", "microphone", "micnya", "miknya", "mikrofonnya", "mic nya", "mode suara"], "");
 
     // Spellings the speech models really produce for "notch".
-    let notch: Vec<String> = ["notch", "noch", "nutch", "knotch"].iter()
+    let notch: Vec<String> = ["notch", "noch", "nutch", "knotch", "glideforth bar", "glide forth bar", "floating bar"].iter()
         .flat_map(|n| ["", "the ", "your ", "this ", "that "].map(|the| format!("{the}{n}"))).collect();
     let notch: Vec<&str> = notch.iter().map(String::as_str).collect();
     add(HideNotch, &["hide", "close", "dismiss", "remove", "get rid of", "put away", "turn off"], &notch, "");
@@ -79,9 +79,9 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(ShowNotch, &["buka"], &exact, "");
 
     add(OpenWindow, &["open", "show", "show me"],
-        &["bua dive", "buadive", "your window", "your settings", "the app window", "bua dive settings"], "");
+        &["glideforth", "glide forth", "project glide", "glide", "your window", "your settings", "the app window", "glideforth settings", "glide settings", "project glide settings"], "");
     add(OpenWindow, &["buka", "tampilkan"],
-        &["bua dive", "buadive", "aplikasi bua dive", "jendela bua dive", "jendela aplikasi", "pengaturan bua dive"], "");
+        &["glideforth", "glide forth", "project glide", "glide", "aplikasi project glide", "jendela project glide", "jendela aplikasi", "pengaturan glide"], "");
 
     // Romanian, without diacritics. "notch-ul" arrives here as "notch ul".
     let notch_ro: Vec<String> = ["notch", "noch", "nutch"].iter()
@@ -93,7 +93,7 @@ static PHRASES: LazyLock<Vec<(String, AppCommand)>> = LazyLock::new(|| {
     add(HideNotch, &["ascunde", "inchide"], &notch_ro, "");
     add(ShowNotch, &["arata", "arata mi", "afiseaza"], &notch_ro, "");
     add(OpenWindow, &["deschide", "arata"],
-        &["bua dive", "buadive", "aplicatia bua dive", "fereastra bua dive", "setarile bua dive"], "");
+        &["glideforth", "glide forth", "project glide", "glide", "aplicatia project glide", "fereastra project glide", "setarile glide"], "");
     out
 });
 
@@ -101,7 +101,7 @@ const LEADING: &[&str] = &[
     "hey", "ok", "okay", "oh", "alright", "so", "now", "please", "just", "also", "and", "then",
     "can you", "could you", "would you", "will you", "you can", "you could", "go ahead and",
     "i want you to", "i need you to", "id like you to", "i would like you to", "i want the app to",
-    "ask the app to", "tell the app to", "have the app", "make the app", "buadive", "bua dive",
+    "ask the app to", "tell the app to", "have the app", "make the app", "glideforth", "glide forth", "glide", "project glide",
     "oke", "eh", "tolong", "ayo", "coba", "dan", "lalu", "terus", "kemudian", "sekalian", "sekarang",
     "bisa", "bisakah", "kamu", "bisa kamu", "bisakah kamu", "kamu bisa", "saya mau kamu", "aku mau kamu",
     "minta aplikasinya", "suruh aplikasinya", "minta aplikasi", "suruh aplikasi",
@@ -190,6 +190,9 @@ mod tests {
     fn natural_variations_map_to_app_commands() {
         for (text, want) in [
             ("Stop listening.", vec![StopListening]),
+            ("Hide the GlideForth bar", vec![HideNotch]),
+            ("Show the GlideForth bar", vec![ShowNotch]),
+            ("Show the Glide Forth bar", vec![ShowNotch]),
             ("You can stop listening now.", vec![StopListening]),
             ("Don't listen any more.", vec![StopListening]),
             ("Turn the mic off, please", vec![StopListening]),

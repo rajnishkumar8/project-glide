@@ -1,0 +1,11 @@
+:root {
+  --gf-midnight: #050E24;
+  --gf-abyss: #102644;
+  --gf-cobalt: #2854F5;
+  --gf-glacier: #49DEFF;
+  --gf-mint: #A2FFE3;
+  --gf-dawn: #FFC298;
+  --gf-snow: #F5F9FF;
+  --gf-radius: 18px;
+  --gf-ease: cubic-bezier(.2,.7,.2,1);
+}

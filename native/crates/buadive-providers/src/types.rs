@@ -96,6 +96,7 @@ impl ProviderCapabilities {
         match kind {
             ProviderKind::Antigravity
             | ProviderKind::Cursor
+            | ProviderKind::Kilo
             | ProviderKind::Kiro
             | ProviderKind::OpenCode => Self {
                 supports_streaming_actions: true,

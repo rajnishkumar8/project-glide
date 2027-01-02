@@ -160,6 +160,15 @@ impl AppCatalog {
         Ok(format!("Opened URL {}", normalized))
     }
 
+    #[cfg(windows)]
+    pub fn open_in_browser(browser: &str, url: &str) -> Result<String> {
+        anyhow::ensure!(matches!(browser, "msedge.exe" | "chrome.exe" | "firefox.exe"), "Unsupported browser");
+        anyhow::ensure!(url.starts_with("https://") && !url.chars().any(|c| c.is_control()
+            || c.is_whitespace() || matches!(c, '"' | '\\')), "Invalid browser URL");
+        shell_execute(browser, Some(&format!("\"{url}\"")))?;
+        Ok(format!("Sent URL to {browser}"))
+    }
+
     /// Launches a fresh incognito / private browser window directly to `url` (Chrome `--incognito`,
     /// Edge `--inprivate`, or Firefox `-private-window`) — ideal for clean sessions or daily web
     /// games already completed in the user's primary browser.
@@ -288,7 +297,21 @@ pub(crate) fn home() -> PathBuf {
 fn is_self_app_name(name: &str) -> bool {
     let low = name.trim().to_ascii_lowercase();
     let compact: String = low.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    compact == "buadive" || compact == "buadiveexe" || compact == "buadivecomputer"
+    matches!(
+        compact.as_str(),
+        "projectglide"
+            | "projectglideexe"
+            | "projectglidenative"
+            | "glideforth"
+            | "glideforthexe"
+            | "glidenative"
+            | "glidenativeexe"
+            | "glide"
+            | "glideexe"
+            | "buadive"
+            | "buadiveexe"
+            | "buadivecomputer"
+    )
 }
 
 fn collect_files(

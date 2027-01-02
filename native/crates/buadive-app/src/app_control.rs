@@ -1,4 +1,4 @@
-//! Carries out spoken or typed commands that control Project Glide itself.
+//! Carries out spoken or typed commands that control GlideForth itself.
 use buadive_core::{AppCommand, AppConfig, SteeringHub};
 use buadive_voice::VoiceEngine;
 use parking_lot::RwLock;
@@ -73,7 +73,7 @@ fn commands_reach_the_microphone_the_saved_settings_and_the_window() {
     spawn(&rt, &hub, voice.clone(), Arc::clone(&config), Arc::clone(&open));
     voice.start_listening();
 
-    let commands = buadive_core::app_command::parse("Stop listening, hide the notch and open Project Glide").unwrap();
+    let commands = buadive_core::app_command::parse("Stop listening, hide the notch and open GlideForth").unwrap();
     assert!(hub.send_app_commands(&commands));
     for _ in 0..50 {
         if open.load(Ordering::SeqCst) { break; }

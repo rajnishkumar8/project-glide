@@ -4,6 +4,7 @@ use anyhow::{anyhow, Context, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::os::windows::process::CommandExt;
 use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -52,6 +53,7 @@ pub(super) fn index_store_apps(catalog: &AppCatalog) {
 
 fn index_start_apps_uwp(catalog: &AppCatalog) {
     let output = Command::new("powershell")
+        .creation_flags(0x0800_0000)
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -103,7 +105,8 @@ pub(super) fn alias(query: &str) -> Option<&'static str> {
         "notepad" => Some("notepad.exe"),
         "explorer" | "file explorer" | "files" => Some("explorer.exe"),
         "chrome" | "google chrome" => Some("chrome.exe"),
-        "edge" | "microsoft edge" => Some("msedge.exe"),
+        "firefox" => Some("firefox.exe"),
+        "edge" | "msedge" | "microsoft edge" => Some("msedge.exe"),
         "settings" | "windows settings" => Some("ms-settings:"),
         "terminal" | "windows terminal" | "wt" => Some("wt.exe"),
         "cmd" | "command prompt" => Some("cmd.exe"),

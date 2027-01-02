@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_control;
 mod dependencies;
 mod updates;
@@ -47,8 +49,8 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(
     name = "glide-native",
-    version = "0.6.0-preview",
-    about = "Project Glide: Ultra-fast pure-Rust computer-use agent"
+    version = env!("GLIDE_VERSION"),
+    about = "GlideForth: Ultra-fast pure-Rust computer-use agent"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -176,7 +178,7 @@ enum Commands {
         #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:8787")]
         http: Option<String>,
     },
-    /// Register Project Glide MCP server in Claude Code, Codex, Antigravity, Cursor, or OpenCode
+    /// Register GlideForth MCP server in Claude Code, Codex, Antigravity, Cursor, or OpenCode
     Connect {
         /// Target client: claude, codex, antigravity, cursor, opencode, or all
         #[arg(default_value = "all")]
@@ -191,7 +193,7 @@ enum Commands {
         #[arg(long)]
         out: String,
     },
-    /// Sign a built Windows installer offline with your Ed25519 key to produce `Glide-Native-Setup.exe.sig`
+    /// Sign a built Windows installer offline with your Ed25519 key to produce `GlideForth-Setup.exe.sig`
     SignRelease {
         /// Path to the offline PKCS#8 Ed25519 private key file
         #[arg(long)]
@@ -199,7 +201,7 @@ enum Commands {
         /// Exact GitHub release tag (e.g. `v3.0.0`)
         #[arg(long)]
         tag: String,
-        /// Path to the built installer (`target/release/Glide-Native-Setup.exe`)
+        /// Path to the built installer (`target/release/GlideForth-Setup.exe`)
         #[arg(long)]
         file: String,
         /// Optional output path for the `.sig` file (defaults to `<file>.sig`)
@@ -232,25 +234,6 @@ fn main() -> Result<()> {
     }
 
     let cli = Cli::parse();
-    #[cfg(windows)]
-    if matches!(&cli.command, None | Some(Commands::Gui { .. })) {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            MessageBoxW, IDYES, MB_YESNO, MB_DEFBUTTON2, MB_ICONQUESTION,
-        };
-        let choice = unsafe {
-            MessageBoxW(None,
-                windows::core::w!("Allow this session to use the microphone and installed AI tools? Your configured provider may receive screen content and instructions. Use test data only. Do not enter API keys in this preview."),
-                windows::core::w!("Project Glide · Native preview"),
-                MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION)
-        };
-        if choice != IDYES { return Ok(()); }
-        // Explorer creates a private console for console-subsystem executables.
-        // Keep CLI output and any terminal the user actually launched from.
-        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
-        unsafe {
-            if GetConsoleProcessList(&mut [0; 2]) == 1 { let _ = FreeConsole(); }
-        }
-    }
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -578,6 +561,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
             let ev = match events.recv().await {
                 #[cfg(target_os = "linux")]
                 Ok(ev) if ev.queued_epoch.is_some_and(|epoch| epoch != runner.hub.cancel_epoch()) => continue,
+                // Never start a provider on an unclassified Windows microphone preview.
+                #[cfg(windows)]
+                Ok(ev) if ev.signal == SteerSignal::PrepareSession => continue,
+                #[cfg(not(windows))]
                 Ok(ev) if ev.signal == SteerSignal::PrepareSession => {
                     if !runner.status().running {
                         let prep_runner = runner.clone();
@@ -588,6 +575,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                     }
                     continue;
                 }
+                // Running tasks receive Hold through their own subscription.
+                // An idle runner must never launch a new task for a pause.
+                #[cfg(windows)]
+                Ok(ev) if ev.signal == SteerSignal::Hold && !ev.is_final => continue,
                 Ok(ev) if ev.signal == SteerSignal::UtteranceEnd || !ev.text_changed => continue,
                 Ok(ev) if ev.is_user_intent() => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -626,6 +617,7 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         voice: voice.clone(),
         hub: hub.clone(),
         config: Arc::clone(&cfg),
+        runtime: rt.handle().clone(),
         open_companion: Arc::clone(&open_companion),
         quit: Arc::clone(&quit),
     });
@@ -646,6 +638,9 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         start_in_background,
     });
 
+    #[cfg(windows)]
+    run_windows_headless(&deps, &rt);
+    #[cfg(not(windows))]
     companion::run_rune_companion(deps);
     tracing::info!("Companion exited cleanly; running shutdown and pending update finish");
 
@@ -667,6 +662,60 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
         package::report_error(e);
     }
     result
+}
+
+#[cfg(windows)]
+fn run_windows_headless(deps: &Arc<companion::AppDeps>, rt: &tokio::runtime::Runtime) {
+    use std::sync::atomic::Ordering;
+    // Fast local probe immediately followed by live ACP/Codex model discovery in the background.
+    let disc_deps = Arc::clone(deps);
+    rt.spawn(async move {
+        let quick = probe_all_providers(false, &[]).await;
+        notch::set_providers(quick.clone());
+        notch::wake();
+        let live = probe_all_providers(true, &quick).await;
+        if disc_deps.quit_signal.load(Ordering::SeqCst) {
+            return;
+        }
+        notch::set_providers(live);
+        notch::wake();
+    });
+
+    let mut was_active = false;
+    let mut last_hidden = deps.config.read().hide_notch;
+    rt.block_on(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if deps.quit_signal.load(Ordering::SeqCst) {
+                if crate::gemini_live::active() {
+                    crate::gemini_live::stop();
+                }
+                break;
+            }
+            let running = deps.harness.status().running;
+            let hidden = deps.config.read().hide_notch;
+            if crate::gemini_live::active() && (running || deps.voice.is_listening() || hidden) {
+                crate::gemini_live::stop();
+            }
+            let listening = deps.voice.is_listening() || crate::gemini_live::active();
+            let open_req = deps.open_companion_signal.swap(false, Ordering::SeqCst)
+                | deps.instance.open_requested();
+            if open_req {
+                if hidden {
+                    let mut cfg = deps.config.write();
+                    cfg.hide_notch = false;
+                    let _ = cfg.save();
+                }
+                notch::open_settings();
+                notch::wake();
+            }
+            if ((running || listening) && !was_active) || hidden != last_hidden {
+                notch::wake();
+            }
+            was_active = running || listening;
+            last_hidden = hidden;
+        }
+    });
 }
 
 fn enable_codex_fast(cfg: &mut AppConfig) -> Result<()> {
@@ -842,7 +891,7 @@ async fn run_cli_task(
     };
 
     println!(
-        "=== Project Glide Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
+        "=== GlideForth Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
         cfg.provider.display_name(),
         cfg.model,
         cfg.reasoning_effort.label(),
@@ -975,6 +1024,9 @@ fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Res
             if !text.is_empty() && text != last {
                 let audio_ms = (idx + 1) * 32;
                 println!("  [@{:>4}ms audio] partial: \"{}\"", audio_ms, text);
+                #[cfg(windows)]
+                println!("  >>> preview: {:?}", steerer.preview_speech(&text).0);
+                #[cfg(not(windows))]
                 while let buadive_voice::SteerDecision::EmitPartial {
                     full,
                     delta,
@@ -1132,7 +1184,7 @@ async fn run_test_suite(
         );
     }
 
-    println!("\n=== Project Glide Test Suite Report ({}) ===", cfg.model);
+    println!("\n=== GlideForth Test Suite Report ({}) ===", cfg.model);
     let mut all_ok = true;
     for r in &results {
         if !r.passed {

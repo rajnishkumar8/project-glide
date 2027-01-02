@@ -1,0 +1,86 @@
+{
+  "ready": {
+    "label": "Ask GlideForth…",
+    "accessibility": "Ready",
+    "color": "#49DEFF",
+    "icon": "ready.svg"
+  },
+  "listening": {
+    "label": "Listening",
+    "accessibility": "Listening locally",
+    "color": "#49DEFF",
+    "icon": "listening.svg"
+  },
+  "thinking": {
+    "label": "Planning next steps",
+    "accessibility": "Thinking",
+    "color": "#49DEFF",
+    "icon": "thinking.svg"
+  },
+  "working": {
+    "label": "Working in {app}",
+    "accessibility": "Stop task",
+    "color": "#49DEFF",
+    "icon": "working.svg"
+  },
+  "checking": {
+    "label": "Checking the result",
+    "accessibility": "Verifying",
+    "color": "#49DEFF",
+    "icon": "checking.svg"
+  },
+  "approve": {
+    "label": "Allow this action?",
+    "accessibility": "Review action",
+    "color": "#FFC298",
+    "icon": "approve.svg"
+  },
+  "takeover": {
+    "label": "Paused. You’re in control.",
+    "accessibility": "Resume task",
+    "color": "#FFC298",
+    "icon": "takeover.svg"
+  },
+  "stopped": {
+    "label": "Stopped",
+    "accessibility": "Task stopped",
+    "color": "#FF859B",
+    "icon": "stopped.svg"
+  },
+  "done": {
+    "label": "Done",
+    "accessibility": "Task complete",
+    "color": "#A2FFE3",
+    "icon": "done.svg"
+  },
+  "error": {
+    "label": "I couldn’t verify the result.",
+    "accessibility": "Review last step",
+    "color": "#FF859B",
+    "icon": "error.svg"
+  },
+  "local": {
+    "label": "On this PC",
+    "accessibility": "Local processing",
+    "color": "#49DEFF",
+    "icon": "local.svg"
+  },
+  "cloud": {
+    "label": "Mic shared with {provider}",
+    "accessibility": "Stop sharing microphone",
+    "color": "#FFC298",
+    "icon": "cloud.svg"
+  },
+  "settings": {
+    "label": "Settings",
+    "accessibility": "Open settings",
+    "color": "#49DEFF",
+    "icon": "settings.svg"
+  },
+  "mic": {
+    "label": "Voice",
+    "accessibility": "Toggle microphone",
+    "color": "#49DEFF",
+    "icon": "mic.svg"
+  }
+}

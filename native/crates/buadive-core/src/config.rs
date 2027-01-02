@@ -12,6 +12,7 @@ pub enum ProviderKind {
     OpenCode,
     Grok,
     Kiro,
+    Kilo,
     Pi,
     OpenAiByok,
     AnthropicByok,
@@ -29,6 +30,7 @@ impl ProviderKind {
             ProviderKind::OpenCode,
             ProviderKind::Grok,
             ProviderKind::Kiro,
+            ProviderKind::Kilo,
             ProviderKind::Pi,
         ]
     }
@@ -42,6 +44,7 @@ impl ProviderKind {
             ProviderKind::OpenCode,
             ProviderKind::Grok,
             ProviderKind::Kiro,
+            ProviderKind::Kilo,
             ProviderKind::Pi,
             ProviderKind::OpenAiByok,
             ProviderKind::AnthropicByok,
@@ -59,6 +62,7 @@ impl ProviderKind {
             ProviderKind::OpenCode => "opencode",
             ProviderKind::Grok => "grok",
             ProviderKind::Kiro => "kiro",
+            ProviderKind::Kilo => "kilo",
             ProviderKind::Pi => "pi",
             ProviderKind::OpenAiByok => "openai-byok",
             ProviderKind::AnthropicByok => "anthropic-byok",
@@ -72,10 +76,11 @@ impl ProviderKind {
             ProviderKind::Antigravity => "Antigravity (Gemini)",
             ProviderKind::Codex => "ChatGPT / Codex",
             ProviderKind::Claude => "Claude Code",
-            ProviderKind::Cursor => "Cursor",
+            ProviderKind::Cursor => "Grok Build",
             ProviderKind::OpenCode => "OpenCode",
-            ProviderKind::Grok => "Grok",
+            ProviderKind::Grok => "Grok Build",
             ProviderKind::Kiro => "Kiro",
+            ProviderKind::Kilo => "Kilo Code",
             ProviderKind::Pi => "Pi",
             ProviderKind::OpenAiByok => "OpenAI (BYOK)",
             ProviderKind::AnthropicByok => "Anthropic (BYOK)",
@@ -89,10 +94,11 @@ impl ProviderKind {
             ProviderKind::Antigravity => "Antigravity",
             ProviderKind::Codex => "Codex",
             ProviderKind::Claude => "Claude",
-            ProviderKind::Cursor => "Cursor",
+            ProviderKind::Cursor => "Grok Build",
             ProviderKind::OpenCode => "OpenCode",
-            ProviderKind::Grok => "Grok",
+            ProviderKind::Grok => "Grok Build",
             ProviderKind::Kiro => "Kiro",
+            ProviderKind::Kilo => "Kilo Code",
             ProviderKind::Pi => "Pi",
             ProviderKind::OpenAiByok => "OpenAI",
             ProviderKind::AnthropicByok => "Anthropic",
@@ -110,6 +116,7 @@ impl ProviderKind {
             "opencode" => Some(ProviderKind::OpenCode),
             "grok" => Some(ProviderKind::Grok),
             "kiro" => Some(ProviderKind::Kiro),
+            "kilo" | "kilocode" | "kilo-code" => Some(ProviderKind::Kilo),
             "pi" => Some(ProviderKind::Pi),
             "openai" | "openai-byok" => Some(ProviderKind::OpenAiByok),
             "anthropic" | "anthropic-byok" => Some(ProviderKind::AnthropicByok),
@@ -392,35 +399,44 @@ impl Default for VoiceConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpeechModel {
     #[default]
-    Cohere2Nano,
-    Moonshine,
-    GigaAm,
-    Qwen3Asr,
     WhisperUrdu,
-    ParakeetUltra,
+    WhisperLargeV3Turbo,
+    WhisperMedium,
     ParakeetTdt,
+    Cohere2Nano,
+    ParakeetUltra,
+    Qwen3Asr,
+    GigaAm,
+    Moonshine,
 }
 
 impl SpeechModel {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
+        Self::ParakeetTdt,
+        Self::WhisperUrdu,
+        Self::WhisperLargeV3Turbo,
+        Self::WhisperMedium,
         Self::Cohere2Nano,
+        Self::ParakeetUltra,
+        Self::Qwen3Asr,
+        Self::GigaAm,
         Self::Moonshine,
-        Self::GigaAm,
-        Self::Qwen3Asr,
-        Self::WhisperUrdu,
-        Self::ParakeetUltra,
-        Self::ParakeetTdt,
     ];
-    /// Active speech models shown prominently in Voice settings (Cohere 2 Nano is the primary default).
-    pub const PRIMARY: [Self; 6] = [
+    /// Main speech models shown in Voice & Language settings (India + English/global first).
+    pub const PRIMARY: [Self; 4] = [
+        Self::ParakeetTdt,
+        Self::WhisperUrdu,
+        Self::WhisperLargeV3Turbo,
+        Self::WhisperMedium,
+    ];
+    /// Additional regional & specialized packs tucked under "More language packs".
+    pub const MORE: [Self; 4] = [
         Self::Cohere2Nano,
-        Self::GigaAm,
-        Self::Qwen3Asr,
-        Self::WhisperUrdu,
         Self::ParakeetUltra,
-        Self::ParakeetTdt,
+        Self::Qwen3Asr,
+        Self::GigaAm,
     ];
-    /// Retired speech models kept accessible via the Legacy models dropdown for existing users.
+    /// Retired speech models kept accessible for existing users.
     pub const LEGACY: [Self; 1] = [Self::Moonshine];
 
     pub fn is_legacy(self) -> bool {
@@ -429,108 +445,245 @@ impl SpeechModel {
 
     pub fn from_path(path: &str) -> Self {
         let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
-        if name.eq_ignore_ascii_case(Self::WhisperUrdu.file_name()) {
+        if name.contains("whisper-large-v3-turbo") || name.contains("large-v3-turbo") {
+            Self::WhisperLargeV3Turbo
+        } else if name.contains("whisper-medium") {
+            Self::WhisperMedium
+        } else if name.contains("whisper") {
             Self::WhisperUrdu
+        } else if name.contains("parakeet-tdt") {
+            Self::ParakeetTdt
+        } else if name.contains("parakeet-ultra") {
+            Self::ParakeetUltra
         } else if name.contains("cohere") {
             Self::Cohere2Nano
         } else if name.contains("gigaam") {
             Self::GigaAm
         } else if name.contains("qwen3-asr") {
             Self::Qwen3Asr
-        } else if name.eq_ignore_ascii_case(Self::ParakeetTdt.file_name()) {
-            Self::ParakeetTdt
-        } else if name.contains("parakeet-ultra") {
-            Self::ParakeetUltra
         } else if name.contains("moonshine") {
             Self::Moonshine
         } else {
-            Self::Cohere2Nano
+            Self::WhisperUrdu
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "Cohere Transcribe 2 Nano",
-            Self::Moonshine => "Moonshine Medium",
-            Self::GigaAm => "GigaAM v4",
-            Self::Qwen3Asr => "Qwen3-ASR",
+            Self::ParakeetTdt => "Handy · Parakeet TDT v3",
             Self::WhisperUrdu => "Whisper Small",
+            Self::WhisperLargeV3Turbo => "Whisper Large-v3-Turbo",
+            Self::WhisperMedium => "Whisper Medium",
+            Self::Cohere2Nano => "Cohere Transcribe 2 Nano",
             Self::ParakeetUltra => "Parakeet Ultra",
-            Self::ParakeetTdt => "Parakeet TDT v3",
+            Self::Qwen3Asr => "Qwen3-ASR",
+            Self::GigaAm => "GigaAM v4",
+            Self::Moonshine => "Moonshine Medium",
         }
     }
 
     pub fn language_summary(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "14 languages",
-            Self::Moonshine => "English",
+            Self::ParakeetTdt => "English + European (fastest · Handy reuse)",
+            Self::WhisperUrdu => "99 langs · Hindi, Hinglish, Urdu, English",
+            Self::WhisperLargeV3Turbo => "99 langs · Best speed & accuracy",
+            Self::WhisperMedium => "99 langs · High accuracy",
+            Self::Cohere2Nano => "Fast · 14 langs (no Hindi)",
+            Self::ParakeetUltra => "Romanian + 24 European langs",
+            Self::Qwen3Asr => "Indonesian, Chinese + English",
             Self::GigaAm => "Russian + English",
-            Self::Qwen3Asr => "Indonesian + English",
-            Self::WhisperUrdu => "Hindi, Hinglish, Urdu and more",
-            Self::ParakeetUltra => "Romanian + 24 languages",
-            Self::ParakeetTdt => "English and European languages",
+            Self::Moonshine => "English",
         }
     }
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "Cohere Transcribe 2 Nano (14 languages)",
-            Self::Moonshine => "Moonshine Medium (English)",
-            Self::GigaAm => "GigaAM v4 (Russian + English)",
-            Self::Qwen3Asr => "Qwen3-ASR (Indonesian + English)",
-            Self::WhisperUrdu => "Whisper Small · Multilingual",
-            Self::ParakeetUltra => "Parakeet Ultra (Romanian + 24 languages)",
             Self::ParakeetTdt => "Handy · Parakeet TDT v3",
+            Self::WhisperUrdu => "Whisper Small · 99 langs",
+            Self::WhisperLargeV3Turbo => "Whisper Large-v3-Turbo · 99 langs",
+            Self::WhisperMedium => "Whisper Medium · 99 langs",
+            Self::Cohere2Nano => "Cohere 2 Nano (14 langs, no Hindi)",
+            Self::ParakeetUltra => "Parakeet Ultra (25 langs)",
+            Self::Qwen3Asr => "Qwen3-ASR (ID + ZH + EN)",
+            Self::GigaAm => "GigaAM v4 (RU + EN)",
+            Self::Moonshine => "Moonshine Medium (EN)",
         }
     }
 
     pub fn languages(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "Cohere 2 (14 lang)",
-            Self::Moonshine => "Moonshine (EN)",
-            Self::GigaAm => "GigaAM (RU+EN)",
-            Self::Qwen3Asr => "Qwen3 (ID+EN)",
-            Self::WhisperUrdu => "Multilingual",
-            Self::ParakeetUltra => "Parakeet (25 lang)",
             Self::ParakeetTdt => "Handy TDT",
+            Self::WhisperUrdu => "Whisper Small",
+            Self::WhisperLargeV3Turbo => "Whisper Turbo",
+            Self::WhisperMedium => "Whisper Medium",
+            Self::Cohere2Nano => "Cohere 2 (14 lang)",
+            Self::ParakeetUltra => "Parakeet (25 lang)",
+            Self::Qwen3Asr => "Qwen3 (ID+EN)",
+            Self::GigaAm => "GigaAM (RU+EN)",
+            Self::Moonshine => "Moonshine (EN)",
         }
     }
 
     pub fn quant_label(self) -> &'static str {
         match self {
-            Self::Cohere2Nano | Self::Qwen3Asr | Self::ParakeetUltra => "Q4_K_M",
-            Self::ParakeetTdt => "Q8_0",
-            Self::WhisperUrdu => "Q5_K_M",
-            Self::Moonshine | Self::GigaAm => "Q8_0",
+            Self::Cohere2Nano | Self::Qwen3Asr | Self::ParakeetUltra | Self::WhisperLargeV3Turbo => "Q4_K_M",
+            Self::ParakeetTdt | Self::Moonshine | Self::GigaAm => "Q8_0",
+            Self::WhisperUrdu | Self::WhisperMedium => "Q5_K_M",
         }
     }
 
     pub fn file_name(self) -> &'static str {
         match self {
-            Self::Cohere2Nano => "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
-            Self::Moonshine => "moonshine-streaming-medium-Q8_0.gguf",
-            Self::GigaAm => "gigaam-v4-e2e-rnnt-Q8_0.gguf",
-            Self::Qwen3Asr => "Qwen3-ASR-0.6B-Q4_K_M.gguf",
-            Self::WhisperUrdu => "whisper-small-Q5_K_M.gguf",
-            Self::ParakeetUltra => "parakeet-ultra-Q4_K_M.gguf",
             Self::ParakeetTdt => "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+            Self::WhisperUrdu => "whisper-small-Q5_K_M.gguf",
+            Self::WhisperLargeV3Turbo => "whisper-large-v3-turbo-Q4_K_M.gguf",
+            Self::WhisperMedium => "whisper-medium-Q5_K_M.gguf",
+            Self::Cohere2Nano => "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+            Self::ParakeetUltra => "parakeet-ultra-Q4_K_M.gguf",
+            Self::Qwen3Asr => "Qwen3-ASR-0.6B-Q4_K_M.gguf",
+            Self::GigaAm => "gigaam-v4-e2e-rnnt-Q8_0.gguf",
+            Self::Moonshine => "moonshine-streaming-medium-Q8_0.gguf",
         }
     }
 
+    /// Detects an installed model across Project Glide's folders, Handy's AppData models,
+    /// and the shared Hugging Face Hub cache (bounded recursive scan, depth <= 5).
     pub fn installed_path(self) -> Option<String> {
+        // Prefer exact canonical filename in our own folders first.
+        if let Some(local) = crate::paths::local_data_root() {
+            let base = local.join("ProjectGlideNative");
+            for dir in ["models", "voice-0.6"] {
+                let p = base.join(dir).join(self.file_name());
+                if p.is_file() {
+                    return Some(p.to_string_lossy().into_owned());
+                }
+            }
+        }
+        // Check legacy Glide v0.5 folder, Handy's AppData models, and HF Hub cache recursively.
+        let roots = handy_and_hf_roots();
+        let needle: &'static str = match self {
+            Self::ParakeetTdt => "parakeet-tdt",
+            Self::WhisperLargeV3Turbo => "whisper-large-v3-turbo",
+            Self::WhisperMedium => "whisper-medium",
+            Self::WhisperUrdu => "whisper-small",
+            Self::ParakeetUltra => "parakeet-ultra",
+            Self::Cohere2Nano => "cohere-transcribe-2.0-nano",
+            Self::Qwen3Asr => "qwen3-asr",
+            Self::GigaAm => "gigaam",
+            Self::Moonshine => "moonshine-streaming-medium",
+        };
+        if let Some(found) = scan_gguf_match(&roots, self.file_name(), needle) {
+            return Some(found.to_string_lossy().into_owned());
+        }
         match self {
             Self::Cohere2Nano => find_cohere_2_nano(),
             Self::Moonshine => find_moonshine_medium(),
-            Self::GigaAm | Self::Qwen3Asr | Self::WhisperUrdu | Self::ParakeetUltra | Self::ParakeetTdt => {
-                let base = crate::paths::local_data_root()?.join("ProjectGlideNative");
-                ["models", "voice-0.6"]
-                    .iter()
-                    .map(|dir| base.join(dir).join(self.file_name()))
-                    .find(|p| p.is_file())
-                    .map(|p| p.to_string_lossy().into_owned())
+            _ => None,
+        }
+    }
+
+    /// True if `installed_path()` resolved to Handy's folder or the shared HF cache.
+    pub fn is_reused_from_handy(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        lower.contains("com.pais.handy") || lower.contains("huggingface")
+    }
+}
+
+/// Shared search roots for Handy models (v0.9 local folder + v0.10.3+ HF Hub cache)
+/// and Project Glide's own model directories.
+pub fn handy_and_hf_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(local) = crate::paths::local_data_root() {
+        roots.push(local.join("ProjectGlideNative").join("models"));
+        roots.push(local.join("ProjectGlideNative").join("voice-0.6"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let app = PathBuf::from(appdata);
+        roots.push(app.join("com.pais.handy").join("models"));
+        roots.push(app.join("ProjectGlide").join("models"));
+    }
+    if let Some(hub) = std::env::var_os("HF_HUB_CACHE") {
+        roots.push(PathBuf::from(hub));
+    }
+    if let Some(hf_home) = std::env::var_os("HF_HOME") {
+        roots.push(PathBuf::from(hf_home).join("hub"));
+    }
+    if let Some(home) = crate::paths::home_dir() {
+        roots.push(home.join(".cache").join("huggingface").join("hub"));
+        roots.push(home.join(".local").join("share").join("com.pais.handy").join("models"));
+    }
+    roots
+}
+
+/// Recursively scans `roots` (depth <= 5, skipping `blobs`, `.no_exist`, `refs`)
+/// for `.gguf` files matching `exact_name` first, or containing `stem_needle`.
+pub fn scan_gguf_match(roots: &[PathBuf], exact_name: &str, stem_needle: &str) -> Option<PathBuf> {
+    let exact_lc = exact_name.to_ascii_lowercase();
+    let needle_lc = stem_needle.to_ascii_lowercase();
+    let mut fallback: Option<PathBuf> = None;
+    for root in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
+        let mut visited = 0usize;
+        while let Some((dir, depth)) = stack.pop() {
+            if visited >= 2048 {
+                break;
+            }
+            visited += 1;
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if path.is_dir() {
+                    if depth < 5 && !matches!(name.as_str(), "blobs" | ".no_exist" | "refs") {
+                        stack.push((path, depth + 1));
+                    }
+                } else if path.is_file() && name.ends_with(".gguf") {
+                    if name == exact_lc {
+                        return Some(path);
+                    }
+                    if fallback.is_none() && name.contains(&needle_lc) {
+                        fallback = Some(path);
+                    }
+                }
             }
         }
     }
+    fallback
+}
+
+/// Lists all discovered Handy / HF / Glide `.gguf` files (for diagnostics & UI display).
+pub fn discover_local_gguf_models() -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for root in handy_and_hf_roots() {
+        if !root.is_dir() {
+            continue;
+        }
+        let mut stack: Vec<(PathBuf, usize)> = vec![(root, 0)];
+        let mut visited = 0usize;
+        while let Some((dir, depth)) = stack.pop() {
+            if visited >= 2048 {
+                break;
+            }
+            visited += 1;
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if path.is_dir() {
+                    if depth < 5 && !matches!(name.as_str(), "blobs" | ".no_exist" | "refs") {
+                        stack.push((path, depth + 1));
+                    }
+                } else if path.is_file() && name.ends_with(".gguf") && seen.insert(name) {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
 }
 
 pub fn find_cohere_2_nano() -> Option<String> {
@@ -747,6 +900,26 @@ pub struct AppConfig {
     /// Show a native un-bypassable Windows Confirm dialog before consequential actions
     #[serde(default = "default_true")]
     pub confirm_dialog_enabled: bool,
+    /// When true (default), confirm only risky/consequential actions; when false, confirm every step
+    #[serde(default = "default_true")]
+    pub confirm_risky_only: bool,
+    /// Configurable Gemini Live model identifier (e.g. "gemini-4-live" or "gemini-3.8-live")
+    #[serde(default = "default_live_model")]
+    pub live_model: String,
+    /// Plain-English user instructions shown in Settings -> More -> Instructions
+    #[serde(default)]
+    pub custom_instructions: String,
+    /// Optional saved top-left screen coordinates for the draggable floating bar
+    #[serde(default)]
+    pub bar_x: Option<i32>,
+    #[serde(default)]
+    pub bar_y: Option<i32>,
+    /// Hide the floating bar from screenshots and screen recordings (`WDA_EXCLUDEFROMCAPTURE`)
+    #[serde(default = "default_true")]
+    pub exclude_from_capture: bool,
+    /// Show Project Glide in the Windows taskbar (closing from taskbar quits the app)
+    #[serde(default = "default_true")]
+    pub show_in_taskbar: bool,
     /// Opt-in Dive 4 Phase D4.6 experiments (all default OFF)
     #[serde(default)]
     pub dive4_experiments: Dive4ExperimentsConfig,
@@ -761,6 +934,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub jev_navigation: bool,
     pub byok: ByokConfig,
+}
+
+fn default_live_model() -> String {
+    "gemini-4-live".to_string()
 }
 
 impl Default for AppConfig {
@@ -799,6 +976,13 @@ impl Default for AppConfig {
             set_of_mark_enabled: true,
             stuck_escalation_model: String::new(),
             confirm_dialog_enabled: true,
+            confirm_risky_only: true,
+            live_model: default_live_model(),
+            custom_instructions: String::new(),
+            bar_x: None,
+            bar_y: None,
+            exclude_from_capture: true,
+            show_in_taskbar: true,
             dive4_experiments: Dive4ExperimentsConfig::default(),
             hotkeys: HotkeyConfig::default(),
             voice: VoiceConfig::default(),
@@ -1323,7 +1507,7 @@ mod tests {
         }
         assert_eq!(
             SpeechModel::from_path("nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"),
-            SpeechModel::Cohere2Nano
+            SpeechModel::WhisperUrdu
         );
     }
 
@@ -1404,5 +1588,20 @@ mod preview_privacy {
         assert!(!serde_json::to_string(&cfg).unwrap().contains(&key));
         let legacy: ByokConfig = serde_json::from_str(r#"{"gemini_api_key":"legacy"}"#).unwrap();
         assert!(legacy.gemini_api_key.is_empty());
+    }
+
+    #[test]
+    fn scan_gguf_match_finds_handy_and_skips_blobs() {
+        let root = std::env::temp_dir().join(format!("glide-scan-{}", uuid::Uuid::new_v4()));
+        let blobs = root.join("models--handy-computer--parakeet-tdt-0.6b-v3-gguf/blobs");
+        let snap = root.join("models--handy-computer--parakeet-tdt-0.6b-v3-gguf/snapshots/abc123");
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::write(blobs.join("parakeet-tdt-0.6b-v3-Q4_K_M.gguf"), b"skip").unwrap();
+        let real = snap.join("parakeet-tdt-0.6b-v3-Q4_K_M.gguf");
+        std::fs::write(&real, b"real").unwrap();
+        let found = scan_gguf_match(&[root.clone()], "parakeet-tdt-0.6b-v3-Q8_0.gguf", "parakeet-tdt");
+        assert_eq!(found, Some(real));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

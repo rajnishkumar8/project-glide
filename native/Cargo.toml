@@ -59,6 +59,9 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_Pointer",
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_SystemInformation",
     "Win32_UI_HiDpi",
 ] }
 windows-core = "0.58"

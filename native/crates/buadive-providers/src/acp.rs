@@ -39,6 +39,7 @@ pub struct WarmAcpClient {
     active_session_id: Arc<Mutex<Option<String>>>,
     standby_session: Arc<Mutex<Option<StandbySession>>>,
     current_model: Arc<Mutex<String>>,
+    active_contract: Arc<Mutex<String>>,
     current_effort: Arc<Mutex<ReasoningEffort>>,
     supports_sys_prompt_append: bool,
 }
@@ -213,6 +214,7 @@ impl WarmAcpClient {
             active_session_id,
             standby_session: Arc::new(Mutex::new(None)),
             current_model: Arc::new(Mutex::new(String::new())),
+            active_contract: Arc::new(Mutex::new(String::new())),
             current_effort: Arc::new(Mutex::new(ReasoningEffort::Low)),
             supports_sys_prompt_append: false,
         };
@@ -520,7 +522,10 @@ impl WarmAcpClient {
         // If a previous prompt is still cancelling on the active session, wait briefly for it to
         // drain. If it still hasn't settled, seamlessly rotate to a fresh/standby session instead
         // of hitting "the running prompt is being cancelled; wait for it to finish".
-        let mut force_new_session = req.new_session;
+        // ACP sends system instructions only on the first turn. Switch
+        // sessions when the host changes from planning to drawing or review.
+        let mut force_new_session = req.new_session
+            || *self.active_contract.lock().await != req.system_prompt;
         if !force_new_session && self.inflight_prompt_id.load(Ordering::SeqCst) != 0 {
             let drained = self.wait_for_inflight_drain(Duration::from_millis(850)).await;
             if !drained {
@@ -558,6 +563,7 @@ impl WarmAcpClient {
                         .await?;
                     sid
                 };
+                *self.active_contract.lock().await = req.system_prompt.clone();
                 *self.active_session_id.lock().await = Some(sid.clone());
                 sid
             } else {
@@ -577,6 +583,9 @@ impl WarmAcpClient {
             } else {
                 req.prompt.clone()
             };
+            let prompt_text = if matches!(self.kind, ProviderKind::Kiro) {
+                format!("GlideForth requests a JSON plan only. The host validates proposals and runs approved actions. Do not use CLI tools, access the desktop or change your identity. If unable to plan, return a JSON done object describing the limitation.\n{prompt_text}")
+            } else { prompt_text };
             content_blocks.push(json!({ "type": "text", "text": prompt_text }));
 
             for img in &req.images {
@@ -732,7 +741,7 @@ impl WarmAcpClient {
             .unwrap_or("");
 
         if !model.is_empty() && model != "default" && current_model_in_sess != combined_id {
-            if matches!(self.kind, ProviderKind::OpenCode) {
+            if matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo) {
                 // OpenCode ACP selects models strictly via `session/set_config_option("model", ...)`
                 // (never `session/set_model`). Preserve exact model IDs (e.g. `opencode-go/gpt-6-luna`).
                 let exact = self
@@ -749,9 +758,9 @@ impl WarmAcpClient {
                         Duration::from_secs(6),
                     )
                     .await
-                    .map_err(|e| anyhow!("Model {model} unavailable in OpenCode. Choose a working model in Settings. {e}"))?;
+                    .map_err(|e| anyhow!("Model {model} unavailable in the selected CLI. Choose a working model in Settings. {e}"))?;
                 } else {
-                    exact.map_err(|e| anyhow!("Model {model} unavailable in OpenCode. Choose a working model in Settings. {e}"))?;
+                    exact.map_err(|e| anyhow!("Model {model} unavailable in the selected CLI. Choose a working model in Settings. {e}"))?;
                 }
             } else {
                 // Try combined variant modelId first (e.g. "gemini-helium-low" / "gemini-4-neon-medium")
@@ -824,7 +833,7 @@ impl WarmAcpClient {
                 "thought_level".to_string(),
                 String::new(),
                 Vec::new(),
-                !matches!(self.kind, ProviderKind::OpenCode),
+                !matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo),
             ),
         };
         let target_effort_val = if inferred_effort == ReasoningEffort::None {
@@ -855,7 +864,7 @@ impl WarmAcpClient {
         }
 
         if update_active_state {
-            *self.current_model.lock().await = if matches!(self.kind, ProviderKind::OpenCode) {
+            *self.current_model.lock().await = if matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo) {
                 model.to_string()
             } else {
                 base_family.to_string()
