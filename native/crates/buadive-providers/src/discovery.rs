@@ -348,6 +348,18 @@ pub fn resolve_executable(command: &str) -> Option<PathBuf> {
         }
     }
 
+    // Kiro's Windows installer updates the user PATH after Explorer may have
+    // started. Resolve the native executable even in an older desktop session.
+    #[cfg(windows)]
+    if command == "kiro-cli" {
+        if let Some(root) = std::env::var_os("LOCALAPPDATA").filter(|root| !root.is_empty()) {
+            let exe = PathBuf::from(root).join("Kiro-Cli").join("kiro-cli.exe");
+            if windows_image(&exe) {
+                return Some(exe);
+            }
+        }
+    }
+
     // WinGet portable packages installed without an alias
     #[cfg(windows)]
     return [("LOCALAPPDATA", r"Microsoft\WinGet\Packages"), ("ProgramFiles", r"WinGet\Packages")]
