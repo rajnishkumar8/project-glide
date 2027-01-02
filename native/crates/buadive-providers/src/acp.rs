@@ -732,7 +732,7 @@ impl WarmAcpClient {
             .unwrap_or("");
 
         if !model.is_empty() && model != "default" && current_model_in_sess != combined_id {
-            if matches!(self.kind, ProviderKind::OpenCode) {
+            if matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo) {
                 // OpenCode ACP selects models strictly via `session/set_config_option("model", ...)`
                 // (never `session/set_model`). Preserve exact model IDs (e.g. `opencode-go/gpt-6-luna`).
                 let exact = self
@@ -749,9 +749,9 @@ impl WarmAcpClient {
                         Duration::from_secs(6),
                     )
                     .await
-                    .map_err(|e| anyhow!("Model {model} unavailable in OpenCode. Choose a working model in Settings. {e}"))?;
+                    .map_err(|e| anyhow!("Model {model} unavailable in the selected CLI. Choose a working model in Settings. {e}"))?;
                 } else {
-                    exact.map_err(|e| anyhow!("Model {model} unavailable in OpenCode. Choose a working model in Settings. {e}"))?;
+                    exact.map_err(|e| anyhow!("Model {model} unavailable in the selected CLI. Choose a working model in Settings. {e}"))?;
                 }
             } else {
                 // Try combined variant modelId first (e.g. "gemini-helium-low" / "gemini-4-neon-medium")
@@ -824,7 +824,7 @@ impl WarmAcpClient {
                 "thought_level".to_string(),
                 String::new(),
                 Vec::new(),
-                !matches!(self.kind, ProviderKind::OpenCode),
+                !matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo),
             ),
         };
         let target_effort_val = if inferred_effort == ReasoningEffort::None {
@@ -855,7 +855,7 @@ impl WarmAcpClient {
         }
 
         if update_active_state {
-            *self.current_model.lock().await = if matches!(self.kind, ProviderKind::OpenCode) {
+            *self.current_model.lock().await = if matches!(self.kind, ProviderKind::OpenCode | ProviderKind::Kilo) {
                 model.to_string()
             } else {
                 base_family.to_string()

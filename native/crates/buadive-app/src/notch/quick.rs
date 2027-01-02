@@ -45,6 +45,7 @@ const REMOVE: usize = 27;
 const FORGET: usize = 28;
 const PAUSE_APPROVALS: usize = 33;
 const SUMMARY: usize = 43;
+const GROK_CONNECTION: usize = 34;
 static PRACTICED: AtomicBool = AtomicBool::new(false);
 static FLOW_NAME: Mutex<String> = Mutex::new(String::new());
 static REVIEW_FLOW: Mutex<Option<(crate::workflows::SavedWorkflow, Vec<String>)>> = Mutex::new(None);
@@ -117,6 +118,7 @@ fn provider_list_for_ui() -> Vec<ProviderKind> {
         ProviderKind::Cursor,
         ProviderKind::Grok,
         ProviderKind::Kiro,
+        ProviderKind::Kilo,
         ProviderKind::Pi,
         ProviderKind::GeminiByok,
         ProviderKind::OpenAiByok,
@@ -126,6 +128,22 @@ fn provider_list_for_ui() -> Vec<ProviderKind> {
 
 fn provider_status(kind: &ProviderKind) -> Option<ProviderStatus> {
     PROVIDERS.lock().iter().find(|p| &p.kind == kind).cloned()
+}
+
+fn grok_connection(kind: &ProviderKind) -> bool {
+    matches!(kind, ProviderKind::Cursor | ProviderKind::Grok)
+}
+
+fn available(status: Option<&ProviderStatus>) -> bool {
+    status.is_some_and(|p| p.installed && p.signed_in != Some(false) && p.needs_update().is_none())
+}
+
+#[test]
+fn connected_apps_groups_grok_and_keeps_kilo_separate() {
+    let rows = sorted_providers(&AppConfig::default());
+    assert_eq!(rows.iter().filter(|(kind,_,_)| grok_connection(kind)).count(),1);
+    assert!(rows.iter().any(|(kind,_,_)| *kind == ProviderKind::Kilo));
+    assert_ne!(ProviderKind::Cursor.id(),ProviderKind::Grok.id());
 }
 
 fn sorted_providers(cfg: &AppConfig) -> Vec<(ProviderKind, Option<ProviderStatus>, u8)> {
@@ -149,6 +167,13 @@ fn sorted_providers(cfg: &AppConfig) -> Vec<(ProviderKind, Option<ProviderStatus
             (k, st, rank)
         })
         .collect();
+    // Preserve independent accounts and model IDs behind one product row.
+    let preferred = rows.iter().filter(|(kind,_,_)| grok_connection(kind))
+        .min_by_key(|(kind,st,_)| {
+            let usable = available(st.as_ref());
+            (!usable, cfg.provider != *kind, !st.as_ref().is_some_and(|s| s.installed))
+        }).map(|(kind,_,_)| kind.clone());
+    rows.retain(|(kind,_,_)| !grok_connection(kind) || Some(kind) == preferred.as_ref());
     rows.sort_by_key(|(_, _, r)| *r);
     rows
 }
@@ -404,6 +429,7 @@ fn finish_welcome() {
 fn parent_page(page: usize) -> usize {
     match page {
         FORGET | ROUTES | PAGE_MODELS | LIVE => PAGE_YOUR_AI,
+        GROK_CONNECTION => PAGE_SWITCH_AI,
         PAUSE_APPROVALS => PAGE_ASK_BEFORE,
         REMOVE => PACKAGE,
         PACKAGE | RUNTIME => connections::catalog_parent(),
@@ -625,6 +651,18 @@ pub(super) fn click(x: f32, y: f32, st: &NotchWindowState) -> (bool, bool) {
         ROUTES | KEYS | FORM | RUNTIME | CONSENT | PACKAGE | REMOVE | FORGET | UPDATES => connections::click(page, (ry / ROW_H) as usize, st),
         LIVE => click_your_ai(x, ry + 174.0, st),
         PAGE_YOUR_AI => click_your_ai(x, ry, st),
+        GROK_CONNECTION => {
+            let kind = match (ry / ROW_H) as usize {
+                0 => ProviderKind::Cursor,
+                1 => ProviderKind::Grok,
+                _ => return (true,false),
+            };
+            if available(provider_status(&kind).as_ref()) {
+                set_provider(st,kind);
+                PAGE.store(connected_page(),Ordering::Release);
+            } else { toast("Refresh connected apps and retry"); }
+            (true,false)
+        }
         PAGE_SWITCH_AI => click_switch_ai(x, ry, st),
         PAGE_MODELS => click_models(x, ry, st),
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => preference_click(page, (ry / ROW_H) as usize, st),
@@ -878,7 +916,12 @@ fn click_switch_ai(x: f32, ry: f32, st: &NotchWindowState) -> (bool, bool) {
     }
     let idx = cur_page + (ry / ROW_H) as usize;
     if let Some((kind, _, _)) = list.get(idx) {
-        if !list[idx].1.as_ref().is_some_and(|p| p.installed && p.signed_in != Some(false) && p.needs_update().is_none()) {
+        if grok_connection(kind) && [ProviderKind::Cursor, ProviderKind::Grok]
+            .iter().all(|k| available(provider_status(k).as_ref())) {
+            PAGE.store(GROK_CONNECTION, Ordering::Release);
+            return (true, false);
+        }
+        if !available(list[idx].1.as_ref()) {
             toast("Install or sign in, then refresh");
             return (true, false);
         }
@@ -1455,6 +1498,7 @@ fn panel_height(page: usize) -> f32 {
         ROUTES | KEYS | FORM | RUNTIME | CONSENT | PACKAGE | REMOVE | FORGET | UPDATES => HEADER_H + ROW_H * connections::items(page).len() as f32 + 40.0,
         LIVE => HEADER_H + 118.0,
         PAGE_MODELS => HEADER_H + ROW_H * PAGE_SIZE as f32 + 84.0,
+        GROK_CONNECTION => HEADER_H + ROW_H*2. + 12.,
         PAGE_SWITCH_AI => HEADER_H + ROW_H * PAGE_SIZE as f32 + 44.0,
         PAGE_VOICE | LANGUAGE | MIC | DESKTOP => HEADER_H + preferences(page, None).len() as f32 * ROW_H + 28.0,
         SPEECH => HEADER_H + 362.0,
@@ -1531,6 +1575,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
         UPDATES => "‹  Updates",
         PAGE_ROOT => "Settings",
         PAGE_YOUR_AI => "‹  Your AI",
+        GROK_CONNECTION => "‹  Grok Build",
         PAGE_SWITCH_AI => "‹  Connected apps",
         PAGE_MODELS => "‹  Choose model",
         PAGE_VOICE => "‹  Voice",
@@ -1676,6 +1721,14 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
             };
             draw_lbl(&mut canvas, &note, PAD_X, body_y + 269.0, 9.6, false, (162, 190, 224));
         }
+        GROK_CONNECTION => {
+            for (i,(label,kind)) in [("Cursor agent · ACP",ProviderKind::Cursor),("Grok CLI · Session",ProviderKind::Grok)].iter().enumerate() {
+                let y = body_y + i as f32 * ROW_H;
+                draw_lbl(&mut canvas,label,PAD_X,y+18.,14.,true,(238,245,255));
+                let sub = if cfg.provider == *kind { "Selected" } else { buadive_providers::discovery::command_for_provider(kind) };
+                draw_lbl(&mut canvas,sub,PAD_X,y+35.,12.5,false,(185,213,245));
+            }
+        }
         PAGE_SWITCH_AI => {
             let list = sorted_providers(cfg);
             let pages = list.len().saturating_sub(PAGE_SIZE) + 1;
@@ -1689,6 +1742,7 @@ pub(super) fn paint(frame: &Pixmap, scale: f32, cfg: &AppConfig, page: usize) ->
                 let (note, dot_rgb) = provider_note(kind, st_opt.as_ref(), cfg);
                 draw_lbl(&mut canvas, "●", PAD_X, y + 23.0, 9.0, true, dot_rgb);
                 draw_lbl(&mut canvas, kind.display_name(), PAD_X + 14.0, y + 18.0, 12.2, true, (238, 245, 255));
+                let note = if grok_connection(kind) { format!("Formerly Cursor · {note}") } else { note };
                 draw_lbl(&mut canvas, &note, PAD_X + 14.0, y + 33.0, 10.0, false, (162, 190, 224));
                 if active {
                     draw_lbl(&mut canvas, "✓", width - 28.0, y + 25.0, 14.0, true, (120, 212, 255));
@@ -2210,6 +2264,7 @@ pub(super) fn preview_all(bar: &Pixmap, scale: f32, stem: &str) -> Result<()> {
         ("live", LIVE),
         ("updates", UPDATES),
         ("switch-ai", PAGE_SWITCH_AI),
+        ("grok-connection", GROK_CONNECTION),
         ("models", PAGE_MODELS),
         ("voice", PAGE_VOICE),
         ("speech", SPEECH),

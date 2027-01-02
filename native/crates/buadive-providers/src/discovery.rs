@@ -73,6 +73,7 @@ pub fn command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::OpenCode => "opencode",
         ProviderKind::Grok => "grok",
         ProviderKind::Kiro => "kiro-cli",
+        ProviderKind::Kilo => "kilo",
         ProviderKind::Pi => "pi",
         ProviderKind::OpenAiByok => "http",
         ProviderKind::AnthropicByok => "http",
@@ -90,6 +91,7 @@ pub fn login_command_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::OpenCode => "opencode auth login",
         ProviderKind::Grok => "grok login",
         ProviderKind::Kiro => "kiro-cli login",
+        ProviderKind::Kilo => "kilo auth login",
         ProviderKind::Pi => "pi login",
         ProviderKind::OpenAiByok => "Set OpenAI API key in Settings",
         ProviderKind::AnthropicByok => "Set Anthropic API key in Settings",
@@ -103,6 +105,7 @@ pub fn protocol_for_provider(kind: &ProviderKind) -> &'static str {
         ProviderKind::Antigravity
         | ProviderKind::Cursor
         | ProviderKind::Kiro
+        | ProviderKind::Kilo
         | ProviderKind::OpenCode => "acp",
         ProviderKind::Codex => "codex app-server",
         ProviderKind::Claude => "claude stream-json",
@@ -194,6 +197,12 @@ pub fn fallback_models(kind: &ProviderKind) -> Vec<ModelInfo> {
             ModelInfo { id: "auto".into(), name: "Auto".into(), description: "".into(), supported_efforts: effort_none() },
             ModelInfo { id: "claude-haiku-4.5".into(), name: "Claude Haiku 4.5".into(), description: "".into(), supported_efforts: effort_none() },
         ],
+        ProviderKind::Kilo => vec![ModelInfo {
+            id: "default".into(),
+            name: "Kilo CLI default".into(),
+            description: "Use the model configured in Kilo".into(),
+            supported_efforts: effort_none(),
+        }],
         ProviderKind::Pi => vec![
             ModelInfo { id: "default".into(), name: "Default".into(), description: "".into(), supported_efforts: effort_3() },
         ],
@@ -344,6 +353,15 @@ pub fn resolve_executable(command: &str) -> Option<PathBuf> {
             let candidate = dir.join(format!("{}{}", command, ext));
             if usable_candidate(command, &candidate) {
                 return Some(candidate);
+            }
+        }
+    }
+
+    if command == "kilo" {
+        for dir in search_dirs() {
+            for alias in ["kilocode.exe", "kilocode.cmd", "kilocode.bat", "kilocode"] {
+                let candidate = dir.join(alias);
+                if usable_candidate(command,&candidate) { return Some(candidate); }
             }
         }
     }
@@ -501,7 +519,7 @@ pub async fn probe_all_providers(live_discover: bool, last: &[ProviderStatus]) -
 
 async fn probe_live_models(kind: &ProviderKind, exe: &Path, id: Option<uuid::Uuid>) -> Result<Option<Vec<ModelInfo>>, anyhow::Error> {
     match kind {
-        ProviderKind::Antigravity | ProviderKind::OpenCode | ProviderKind::Cursor | ProviderKind::Kiro => {
+        ProviderKind::Antigravity | ProviderKind::OpenCode | ProviderKind::Cursor | ProviderKind::Kiro | ProviderKind::Kilo => {
             probe_acp_models(kind, exe, id).await
         }
         ProviderKind::Codex => probe_codex_models(exe, id).await,
@@ -935,6 +953,15 @@ mod tests {
         assert!(new.outdated.is_none());
         assert_eq!(asked, "--version\nlogin --status\n");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn kilo_code_uses_its_own_acp_cli() {
+        let kind = ProviderKind::Kilo;
+        assert_eq!(command_for_provider(&kind), "kilo");
+        assert_eq!(login_command_for_provider(&kind), "kilo auth login");
+        assert_eq!(protocol_for_provider(&kind), "acp");
+        assert_eq!(fallback_models(&kind)[0].id, "default");
     }
 
     #[cfg(not(windows))]

@@ -38,6 +38,7 @@ fn guide(kind: &ProviderKind) -> Option<&'static str> {
         Antigravity => "https://antigravity.google/download",
         Cursor => "https://cursor.com/docs/cli/installation",
         Kiro => "https://kiro.dev/docs/cli/",
+        Kilo => "https://kilo.ai/cli",
         Grok => "https://docs.x.ai/",
         Pi => "https://pi.dev/",
         _ => return None,
@@ -373,7 +374,7 @@ fn auth_commands_use_the_vendor_entrypoint() {
         assert_eq!(auth_args(&kind, true).unwrap(), ["logout"]);
         assert_eq!(auth_args(&kind, false).unwrap(), ["login"]);
     }
-    for kind in [Claude, OpenCode] {
+    for kind in [Claude, OpenCode, Kilo] {
         assert_eq!(auth_args(&kind, true).unwrap(), ["auth", "logout"]);
         assert_eq!(auth_args(&kind, false).unwrap(), ["auth", "login"]);
     }
@@ -446,6 +447,7 @@ pub fn package(kind: &ProviderKind) -> Option<&'static str> {
         Codex => "@openai/codex",
         Claude => "@anthropic-ai/claude-code",
         OpenCode => "opencode-ai",
+        Kilo => "@kilocode/cli",
         _ => return None,
     })
 }
