@@ -325,7 +325,6 @@ struct MoonshineWindowedStream {
     preroll_pcm: Vec<f32>,
     voiced_samples: usize,
     quiet_samples: usize,
-    #[cfg(target_os = "linux")]
     last_voiced_end: usize,
     last_decoded_len: usize,
     last_decode: Duration,
@@ -349,11 +348,8 @@ impl MoonshineWindowedStream {
         self.voiced_samples = 0;
         self.quiet_samples = 0;
         self.last_decoded_len = 0;
-        #[cfg(target_os = "linux")]
-        {
-            self.last_voiced_end = 0;
-            self.last_decode = Duration::ZERO;
-        }
+        self.last_voiced_end = 0;
+        self.last_decode = Duration::ZERO;
     }
 
     fn append_frame(&mut self, samples: &[f32], voiced: bool) {
@@ -362,8 +358,7 @@ impl MoonshineWindowedStream {
             self.voiced_samples += samples.len();
             // Even soft voiced audio invalidates an earlier tail decode. The
             // RMS-based breath detector alone cannot establish that here.
-            #[cfg(target_os = "linux")]
-            { self.last_voiced_end = self.window_pcm.len(); }
+            self.last_voiced_end = self.window_pcm.len();
         }
         let energy = samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32;
         if !voiced || energy.sqrt() < 0.0020 {
@@ -378,15 +373,20 @@ impl MoonshineWindowedStream {
         self.window_pcm.len() - self.quiet_samples.saturating_sub(family.max_quiet_tail()).min(self.window_pcm.len())
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn has_decoded_tail(&self, _: SttModelFamily) -> bool {
-        false
+    // Whisper reprocesses the whole window synchronously. Decode during
+    // the end-of-speech wait instead of queueing full CPU passes on speech.
+    fn tail_end(&self, family: SttModelFamily) -> Option<usize> {
+        match family {
+            #[cfg(windows)]
+            SttModelFamily::WhisperUrdu => Some(self.last_voiced_end + 4_096), // 256 ms
+            #[cfg(target_os = "linux")]
+            SttModelFamily::CohereTranscribe2 => Some(self.last_voiced_end + Self::COHERE_TAIL),
+            _ => None,
+        }
     }
 
-    #[cfg(target_os = "linux")]
     fn has_decoded_tail(&self, family: SttModelFamily) -> bool {
-        family == SttModelFamily::CohereTranscribe2
-            && self.last_decoded_len >= self.last_voiced_end + Self::COHERE_TAIL
+        self.tail_end(family).is_some_and(|end| self.last_decoded_len >= end)
             && !self.active_text.is_empty()
     }
 
@@ -395,9 +395,11 @@ impl MoonshineWindowedStream {
         if self.voiced_samples < 5_120 || len < family.first_decode_len() {
             return false;
         }
-        #[cfg(target_os = "linux")]
-        if family == SttModelFamily::CohereTranscribe2 {
-            let tail_end = self.last_voiced_end + Self::COHERE_TAIL;
+        if let Some(tail_end) = self.tail_end(family) {
+            #[cfg(windows)]
+            if family == SttModelFamily::WhisperUrdu {
+                return len >= tail_end && self.last_decoded_len < tail_end;
+            }
             if len >= tail_end {
                 // Try once per pause. An empty result still gets a full decode at finalize.
                 return self.last_decoded_len < tail_end;
@@ -784,8 +786,7 @@ impl TranscribeEngine {
             let cur_len = self.moonshine_window.window_pcm.len();
             let voiced_len = self.moonshine_window.voiced_samples;
             let quiet_len = self.moonshine_window.quiet_samples;
-            #[cfg(target_os = "linux")]
-            let quiet_len = if self.model_family == SttModelFamily::CohereTranscribe2 {
+            let quiet_len = if self.moonshine_window.tail_end(self.model_family).is_some() {
                 // A quiet correction after a pause is still part of the window.
                 cur_len - self.moonshine_window.last_voiced_end
             } else {
@@ -1127,6 +1128,26 @@ mod tests {
         window.append_frame(&[0.1; 8_192], true);
         assert!(window.partial_due(family));
         assert!(!window.has_decoded_tail(family));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn whisper_decodes_once_per_pause_and_invalidates_on_soft_speech() {
+        let mut w = MoonshineWindowedStream::default();
+        let family = SttModelFamily::WhisperUrdu;
+        w.append_frame(&vec![0.05; 32_000], true);
+        assert!(!w.partial_due(family));
+        w.append_frame(&[0.0; 4096], false);
+        assert!(w.partial_due(family));
+        w.last_decoded_len = w.window_pcm.len();
+        w.active_text = "Close this workbook".into();
+        w.append_frame(&[0.0; 4096], false);
+        assert!(w.has_decoded_tail(family));
+        assert!(!w.partial_due(family));
+        w.append_frame(&[0.0001; 512], true);
+        assert!(!w.has_decoded_tail(family));
+        w.append_frame(&[0.0; 4096], false);
+        assert!(w.partial_due(family));
     }
 
     #[test]
