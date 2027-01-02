@@ -113,6 +113,20 @@ impl IncrementalWordSteerer {
         self.last_steered_words[self.stable_prefix_words.len()..].join(" ")
     }
 
+    // A partial is useful for warming the session, but even "open Excel"
+    // can turn into "open Excel only after saving this document".
+    #[cfg(any(windows, test))]
+    pub fn preview_speech(&mut self, raw: &str) -> (SteerDecision, SteerSignal) {
+        match classify_speech_signal(raw) {
+            SteerSignal::Stop | SteerSignal::Hold => self.on_partial_adaptive(raw, false),
+            _ if !self.prepared_emitted && !raw.trim().is_empty() => {
+                self.prepared_emitted = true;
+                (SteerDecision::PrepareSession { raw: String::new() }, SteerSignal::PrepareSession)
+            }
+            _ => (SteerDecision::None, SteerSignal::Speech),
+        }
+    }
+
     /// Adaptive Dive 2 steering policy (DIVE2.md §Voice):
     /// - "Stop" -> immediate Stop without waiting for word count
     /// - "Wait" / "Actually..." -> Hold pending action

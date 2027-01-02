@@ -571,6 +571,10 @@ fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()>
                     }
                     continue;
                 }
+                // Running tasks receive Hold through their own subscription.
+                // An idle runner must never launch a new task for a pause.
+                #[cfg(windows)]
+                Ok(ev) if ev.signal == SteerSignal::Hold && !ev.is_final => continue,
                 Ok(ev) if ev.signal == SteerSignal::UtteranceEnd || !ev.text_changed => continue,
                 Ok(ev) if ev.is_user_intent() => ev,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

@@ -624,6 +624,7 @@ impl AgentHarness {
         let mut last_tool_sig = String::new();
         let mut repeat_count = 0usize;
         let mut recovery_note = String::new();
+        let mut sheet = SheetReview::default();
         let mut needs_visual_verify = false;
         let mut verify_passes = 0usize;
         const MAX_VISUAL_VERIFY_PASSES: usize = 2;
@@ -965,6 +966,7 @@ impl AgentHarness {
                     silent = false;
                     final_quiet = false;
                 }
+                sheet = SheetReview::default();
                 if let Some(old) = restore {
                     input = old.input;
                     committed_prefix = old.prefix;
@@ -3077,6 +3079,13 @@ impl AgentHarness {
                 turn_prompt.push_str(&lazy_addendum);
                 turn_prompt.push('\n');
             }
+            let in_excel = last_snap.as_ref().is_some_and(|s| is_excel(&s.window.process_name));
+            if in_excel {
+                turn_prompt.push_str("\n[Excel] Resolve any modal first. Never discard unsaved work without permission. Confirm the intended sheet and empty destination. For tables use one rectangular tab/newline-separated type_text paste from a single cell, not repeated clicks. Use numeric values and formulas where appropriate. For presentation requests style the header, format dates and amounts, separate totals and AutoFit only affected columns. End edits with a screenshot of the affected range. Check the visible values, alignment, clipping, ### and formula errors before reporting success. Never infer approval from silence.\n");
+            }
+            if sheet.submit_frame(!pending_images.is_empty() && in_excel && last_snap.as_ref().is_some_and(|s| s.window.hwnd == sheet.window)) {
+                turn_prompt.push_str("\n[Review] Inspect the attached result against the whole request. Correct defects, or report what you cannot verify.\n");
+            }
             let req = TurnRequest {
                 system_prompt: if native_form {
                     crate::prompt::controls_prompt().to_string()
@@ -3119,7 +3128,7 @@ impl AgentHarness {
             let stream_attempt_id = attempt_id;
             status_arc.write().draft_text.clear();
             // Only stream answers that will not be held back for more speech or a game still in play.
-            let stream_answer = !spoken && cfg.shows_answers_on_screen() && input.is_final && !continuous_mode
+            let stream_answer = !in_excel && !sheet.dirty && !spoken && cfg.shows_answers_on_screen() && input.is_final && !continuous_mode
                 && !last_snap.as_ref().is_some_and(|s| should_reject_premature_chess_done(s, &input.text));
             let (stream_act_tx, mut stream_act_rx) = mpsc::unbounded_channel::<buadive_providers::StreamedAction>();
             // CLI providers stream `{"steps":[...]}` directly; BYOK providers support both
@@ -3533,6 +3542,10 @@ impl AgentHarness {
                                 if exec.cv_checked {
                                     local_cv_checks += 1;
                                 }
+                                if let Some(snap) = last_snap.as_ref() {
+                                    sheet.record(&snap.window.process_name, snap.window.hwnd, &exec.tool,
+                                        s_act.step.args.get("keys").and_then(|v| v.as_str()).unwrap_or_default());
+                                }
                                 if is_mutating_desktop_tool(&exec.tool) {
                                     verification_state = if exec.observed_effect { VerificationState::Verified }
                                         else { VerificationState::Executed };
@@ -3916,6 +3929,15 @@ impl AgentHarness {
                             &run_id,
                             TraceEvent::new(step, TraceEventKind::ModelThought, "Plan Thought", th),
                         );
+                    }
+                    if sheet.dirty && !is_clarification_or_incomplete(&summary) {
+                        if !sheet.request_review() {
+                            final_success = false;
+                            final_summary = "I made edits but could not verify the worksheet layout.".into();
+                            break 'planning;
+                        }
+                        recovery_note = SHEET_REVIEW_REQUEST.into();
+                        continue;
                     }
                     // Reject empty/ellipsis placeholder done responses (e.g. model echoing "...")
                     // so they NEVER pollute session history or skip requested actions!
@@ -4828,6 +4850,16 @@ impl AgentHarness {
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("Completed.")
                                 .to_string();
+                            if sheet.dirty && !is_clarification_or_incomplete(&final_summary) {
+                                if !sheet.request_review() {
+                                    final_success = false;
+                                    final_summary = "I made edits but could not verify the worksheet layout.".into();
+                                    break 'planning;
+                                }
+                                recovery_note = SHEET_REVIEW_REQUEST.into();
+                                final_summary.clear();
+                                break;
+                            }
                             #[cfg(target_os = "linux")]
                             if silent_voice_reply(&final_summary, spoken) {
                                 silent = true;
@@ -5248,6 +5280,10 @@ impl AgentHarness {
                                 if exec.cv_checked {
                                     local_cv_checks += 1;
                                 }
+                                if let Some(snap) = last_snap.as_ref() {
+                                    sheet.record(&snap.window.process_name, snap.window.hwnd, &exec.tool,
+                                        planned.args.get("keys").and_then(|v| v.as_str()).unwrap_or_default());
+                                }
                                 if is_mutating_desktop_tool(&exec.tool) {
                                     verification_state = if exec.observed_effect { VerificationState::Verified }
                                         else { VerificationState::Executed };
@@ -5452,6 +5488,11 @@ impl AgentHarness {
                                 }
 
                                 if let Some(img) = exec.attached_image {
+                                    if matches!(planned.tool.as_str(), "screenshot" | "snippet") {
+                                        if let Some(snap) = last_snap.as_ref() {
+                                            sheet.frame(&snap.window.process_name, snap.window.hwnd);
+                                        }
+                                    }
                                     pending_images.push(img);
                                     if needs_visual_verify
                                         && matches!(planned.tool.as_str(), "screenshot" | "snippet")
@@ -6122,6 +6163,73 @@ fn is_continuous_until_stop_goal(goal: &str) -> bool {
     ]
     .iter()
     .any(|p| g.contains(p))
+}
+
+const SHEET_REVIEW_REQUEST: &str = "[VERIFY] Inspect the edited Excel range with screenshot or snippet. Wait for the image before calling done. Do not repeat the paste. If blocked, report that you cannot verify the result.";
+
+fn is_excel(process: &str) -> bool {
+    process.eq_ignore_ascii_case("excel.exe") || process.eq_ignore_ascii_case("excel")
+}
+
+// A screenshot in the same batch as done has not reached the planner yet.
+#[derive(Default)]
+struct SheetReview {
+    dirty: bool,
+    window: isize,
+    captured: bool,
+    requested: bool,
+}
+
+impl SheetReview {
+    fn record(&mut self, process: &str, hwnd: isize, tool: &str, keys: &str) {
+        let edit_key = tool == "hotkey" && matches!(keys.to_ascii_lowercase().as_str(),
+            "ctrl+v" | "ctrl+b" | "ctrl+i" | "ctrl+u" | "ctrl+shift+$" | "delete");
+        if is_excel(process) && (edit_key || matches!(tool, "type_text" | "paste" | "set_value" | "drag")) {
+            self.dirty = true;
+            self.window = hwnd;
+            self.captured = false;
+        }
+    }
+
+    fn frame(&mut self, process: &str, hwnd: isize) {
+        self.captured = self.dirty && is_excel(process) && self.window == hwnd;
+    }
+
+    fn submit_frame(&mut self, available: bool) -> bool {
+        if std::mem::take(&mut self.captured) && available {
+            *self = Self::default();
+            return true;
+        }
+        false
+    }
+
+    fn request_review(&mut self) -> bool {
+        self.captured || !std::mem::replace(&mut self.requested, true)
+    }
+}
+
+#[test]
+fn worksheet_review_requires_a_post_edit_frame_in_a_later_turn() {
+    let mut s = SheetReview::default();
+    s.record("notepad.exe", 7, "type_text", "");
+    s.record("EXCEL.EXE", 7, "click", "");
+    assert!(!s.dirty);
+    s.record("EXCEL.EXE", 7, "type_text", "");
+    assert!(s.request_review());
+    assert!(!s.request_review());
+    s.frame("excel.exe", 8);
+    assert!(!s.submit_frame(true));
+    s.frame("excel.exe", 7);
+    s.record("excel.exe", 7, "type_text", "");
+    assert!(!s.submit_frame(true));
+    s.frame("excel.exe", 7);
+    assert!(!s.submit_frame(false));
+    s.frame("excel.exe", 7);
+    assert!(s.dirty);
+    assert!(s.submit_frame(true));
+    assert!(!s.dirty);
+    s.record("excel.exe", 7, "hotkey", "Ctrl+V");
+    assert!(s.dirty);
 }
 
 fn is_visual_creation_step(tool: &str, in_canvas_app: bool) -> bool {

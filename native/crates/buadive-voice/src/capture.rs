@@ -916,6 +916,9 @@ fn run_continuous_listening(
                             // Keep the whole completed phrase when deciding whether
                             // an active task should be interrupted. A three-word
                             // prefix can lose the action in "and then please open…".
+                            #[cfg(windows)]
+                            let (decision, signal) = steerer.preview_speech(&steerer_input);
+                            #[cfg(not(windows))]
                             let (decision, signal) = steerer.on_partial_adaptive(
                                 &steerer_input, cfg!(target_os = "linux"),
                             );
@@ -1461,6 +1464,27 @@ fn same_transcript(a: &str, b: &str) -> bool {
 }
 
 #[test]
+fn speech_preview_never_starts_a_fragment_or_drops_a_correction() {
+    let mut s = IncrementalWordSteerer::new(3);
+    for prefix in ["This doesn't look ", "Every column and ", "Open Excel."] {
+        assert!(matches!(s.preview_speech(prefix).0, SteerDecision::PrepareSession { .. }));
+        assert_eq!(s.preview_speech(prefix).0, SteerDecision::None);
+        assert!(!s.has_started());
+        let full = format!("{prefix}please check the formatting");
+        let fin = s.finalize_utterance(&full).unwrap();
+        assert!(fin.is_initial && fin.text_changed);
+        assert_eq!(fin.full, full.trim().replace("  ", " "));
+    }
+    assert!(matches!(s.preview_speech("Stop.").0, SteerDecision::Stop { .. }));
+    #[cfg(windows)]
+    assert!(matches!(s.preview_speech("Wait").0, SteerDecision::Hold { .. }));
+    assert!(is_filler_noise("Thank you."));
+    assert!(is_filler_noise("THANKS for watching!"));
+    assert!(!is_filler_noise("Thank you, open a new workbook"));
+    assert!(!is_filler_noise("Type thank you"));
+}
+
+#[test]
 fn confirmation_and_stray_speech_do_not_redirect_a_command() {
     assert!(same_transcript("Like this video.", "like this video"));
     assert!(!same_transcript("play this video", "pause this video"));
@@ -1477,7 +1501,13 @@ fn confirmation_and_stray_speech_do_not_redirect_a_command() {
 }
 
 fn is_filler_noise(text: &str) -> bool {
-    !crate::steerer::has_actionable_text(text)
+    // Common isolated decoder hallucinations in pauses. Keep quoted text,
+    // dictation and requests that continue after an acknowledgement.
+    let normalized = text.split_whitespace()
+        .map(|w| w.trim_matches(|c: char| c.is_ascii_punctuation()))
+        .filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    matches!(normalized.as_str(), "thank you" | "thanks" | "thanks for watching" | "thank you for watching")
+        || !crate::steerer::has_actionable_text(text)
 }
 
 /// Live diagnostic probe for `buadive test-mic`: opens default WASAPI input, records `duration_ms`,
