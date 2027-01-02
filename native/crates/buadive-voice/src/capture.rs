@@ -1521,7 +1521,32 @@ fn keep_real_request_after_decoder_loop() {
     assert_eq!(strip_repeated_acknowledgement("Type thank you. Thank you."), "Type thank you. Thank you.");
 }
 
+// Match an entire news sign-off only. A station name, a Korean request
+// or a quote embedded in a dictation must never trigger this filter.
+fn broadcast_signoff(text: &str) -> bool {
+    let text = text.trim().trim_end_matches(['.', '!', '。']).trim();
+    let Some(body) = text.strip_suffix("입니다") else { return false };
+    let compact: String = body.split_whitespace().collect();
+    let Some((station, reporter)) = compact.split_once("뉴스") else { return false };
+    matches!(station.to_ascii_uppercase().as_str(), "MBC" | "KBS" | "SBS" | "JTBC" | "YTN" | "연합" | "엠비씨")
+        && (2..=5).contains(&reporter.chars().count())
+        && reporter.chars().all(|c| ('가'..='힣').contains(&c))
+}
+
+#[test]
+fn filter_broadcast_signoffs_without_suppressing_korean_requests() {
+    for noise in ["MBC 뉴스 김성현입니다.", "MBC 뉴스 김아리입니다.", "KBS뉴스 이지은입니다",
+        "Thank you. Thank you. MBC 뉴스 김성현입니다."] {
+        assert!(is_filler_noise(noise), "{noise}");
+    }
+    for request in ["MBC 뉴스 열어줘", "Open MBC News", "Type MBC 뉴스 김성현입니다.",
+        "Translate MBC 뉴스 김성현입니다.", "MBC 뉴스 김성현입니다. 이 문장을 번역해줘"] {
+        assert!(!broadcast_signoff(request), "{request}");
+    }
+}
+
 fn is_filler_noise(text: &str) -> bool {
+    if broadcast_signoff(strip_repeated_acknowledgement(text)) { return true; }
     // Common isolated decoder hallucinations in pauses. Keep quoted text,
     // dictation and requests that continue after an acknowledgement.
     let normalized = text.split_whitespace()

@@ -3830,7 +3830,21 @@ impl AgentHarness {
                 );
             }
 
-            let decision = match extract_decision(&resp.raw_text) {
+            let parsed = extract_decision(&resp.raw_text);
+            if matches!(cfg.provider, buadive_core::ProviderKind::Kiro) && match &parsed {
+                Ok(AgentDecision::Done { summary, .. }) => kiro_declined_plan(summary),
+                Err(_) => kiro_declined_plan(&resp.raw_text),
+                _ => false,
+            } {
+                // No automatic retry or silent switch to another account.
+                final_success = false;
+                final_summary = "Kiro declined to plan this task. Choose another provider in Intelligence.".into();
+                self.traces.push_event(&run_id, TraceEvent::new(
+                    step, TraceEventKind::Error, "Planning unavailable", &final_summary,
+                ));
+                break 'planning;
+            }
+            let decision = match parsed {
                 Ok(d) => {
                     model_ready = true;
                     providers.mark_ready(
@@ -7315,6 +7329,22 @@ fn replenish_stopped_codex(provider: &buadive_core::ProviderKind, stopped: bool)
 
 fn should_prewarm_standby_session(turns_in_session: usize, precompact_trigger_turn: usize) -> bool {
     turns_in_session + 1 >= precompact_trigger_turn
+}
+
+fn kiro_declined_plan(text: &str) -> bool {
+    let text = text.to_ascii_lowercase().replace('’', "'");
+    let identity = text.contains("i'm kiro") || text.contains("i am kiro");
+    let limitation = ["cannot perform desktop", "can't perform desktop", "cannot control the desktop",
+        "don't have desktop", "cannot access the desktop", "can't access the desktop",
+        "outside my scope", "not a desktop automation"].iter().any(|p| text.contains(p));
+    limitation && (identity || text.contains("desktop"))
+}
+
+#[test]
+fn provider_decline_is_not_success_or_a_parse_retry() {
+    assert!(kiro_declined_plan("I'm Kiro, a code and development agent. I cannot perform desktop automation tasks."));
+    assert!(kiro_declined_plan("I’m Kiro. I don't have desktop automation capabilities."));
+    assert!(!kiro_declined_plan("Opened the requested window."));
 }
 
 fn is_clarification_or_incomplete(summary: &str) -> bool {
