@@ -333,6 +333,20 @@ impl ToolExecutor {
         let mut uia_rev_rx = self.uia_signal.as_ref().map(|s| s.subscribe());
 
         let window = last_snap.map_or(0, |s| s.window.hwnd);
+        let requested_browser: Option<&str> = if matches!(tool, "open_url" | "switch_tab")
+            && args.get("browser").is_some_and(|v| !v.is_null())
+        {
+            #[cfg(windows)]
+            {
+                let name = args["browser"].as_str().unwrap_or_default().trim().to_ascii_lowercase();
+                let browser = crate::local::browser_name(&name)
+                    .ok_or_else(|| anyhow::anyhow!("Unsupported browser. Choose Edge, Chrome or Firefox."))?;
+                anyhow::ensure!(!cfg.is_app_excluded(browser, ""), "Browser is excluded");
+                Some(browser)
+            }
+            #[cfg(not(windows))]
+            anyhow::bail!("Browser selection requires Windows")
+        } else { None };
         let has_dom_watch_args = matches!(tool, "wait" | "watch_dom")
             && parse_dom_watch_spec(args, last_snap).is_some();
         let wait_until_change_arg = matches!(tool, "wait" | "watch_dom")
@@ -449,12 +463,12 @@ impl ToolExecutor {
                     .unwrap_or(false);
                 let prev_title = last_snap.map(|s| s.window.title.clone()).unwrap_or_default();
                 #[cfg(windows)]
-                let scoped = args.get("desktop_scope").and_then(Value::as_str);
+                let scoped = requested_browser.or_else(|| args.get("desktop_scope").and_then(Value::as_str));
                 #[cfg(not(windows))]
                 let scoped: Option<&str> = None;
                 let reused_tab = if !incognito && scoped.is_none() {
                     if let Some(site_key) = reusable_tab_query_for_url(url, args) {
-                        self.try_activate_existing_tab(&site_key, Some(url)).await
+                        self.try_activate_existing_tab(&site_key, Some(url), None).await
                     } else {
                         None
                     }
@@ -555,7 +569,7 @@ impl ToolExecutor {
 
                 // 1. First check ALL open browser windows for an already-open matching tab!
                 if let Some((win, tab)) = self
-                    .try_activate_existing_tab(raw_target, fallback_url)
+                    .try_activate_existing_tab(raw_target, fallback_url, requested_browser)
                     .await
                 {
                     summary = format!("Switched to {}", short_label(&tab.title, 22));
@@ -569,7 +583,7 @@ impl ToolExecutor {
                     // 2. Check open non-self desktop windows (e.g. Paint, Blender, File Explorer, T3 Code)
                     let wins = self.uia.list_windows().await.unwrap_or_default();
                     let matched_win = wins.iter().find(|w| {
-                        !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low)
+                        requested_browser.is_none() && !buadive_uia::is_self_window(w) && window_matches_query(w, &target_low)
                     });
                     if let Some(win) = matched_win {
                         manage_window_hwnd(win.hwnd, WindowAction::Focus)?;
@@ -589,7 +603,11 @@ impl ToolExecutor {
                         output = format!(
                             "No open '{}' tab found; {}",
                             raw_target,
-                            AppCatalog::open_url(url)?
+                            match requested_browser {
+                                #[cfg(windows)]
+                                Some(browser) => AppCatalog::open_in_browser(browser, url)?,
+                                _ => AppCatalog::open_url(url)?,
+                            }
                         );
                         if observe_after {
                             let deadline = Instant::now() + Duration::from_millis(1600);
@@ -611,7 +629,7 @@ impl ToolExecutor {
                         }
                         need_dom_refresh = true;
                         settle_ms = 100;
-                    } else if let Some(app) = fallback_app {
+                    } else if let Some(app) = fallback_app.filter(|_| requested_browser.is_none()) {
                         // 4. Launch desktop app fallback
                         summary = format!("Opening {}", short_label(app, 22));
                         output = format!(
@@ -622,6 +640,7 @@ impl ToolExecutor {
                         need_dom_refresh = true;
                         settle_ms = 85;
                     } else {
+                        anyhow::ensure!(requested_browser.is_none(), "No matching tab in the requested browser");
                         // Return all currently open browser tabs & windows so the LLM can pick immediately!
                         let mut open_tabs = Vec::new();
                         for w in wins.iter().filter(|w| buadive_uia::is_browser_process(&w.process_name)) {
@@ -1970,7 +1989,7 @@ impl ToolExecutor {
                             }
                         }
                         if !switched {
-                            let _ = self.try_activate_existing_tab(win_q, None).await;
+                            let _ = self.try_activate_existing_tab(win_q, None, None).await;
                         }
                         tokio::time::sleep(Duration::from_millis(160)).await;
                         focused_snap = self.uia.snapshot_foreground(50).await.ok();
@@ -2941,6 +2960,7 @@ impl ToolExecutor {
         &self,
         query: &str,
         url_hint: Option<&str>,
+        browser: Option<&str>,
     ) -> Option<(WindowInfo, BrowserTab)> {
         let (direct_candidates, memory_candidates) =
             self.build_tab_search_candidates(query, url_hint);
@@ -2948,7 +2968,8 @@ impl ToolExecutor {
             return None;
         }
         let mut wins = self.uia.list_windows().await.ok()?;
-        wins.retain(|w| buadive_uia::is_browser_process(&w.process_name));
+        wins.retain(|w| buadive_uia::is_browser_process(&w.process_name)
+            && browser.is_none_or(|b| w.process_name.eq_ignore_ascii_case(b)));
         // Check foreground browser window first
         wins.sort_by_key(|w| !w.is_foreground);
 

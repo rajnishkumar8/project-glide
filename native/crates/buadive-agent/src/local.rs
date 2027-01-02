@@ -343,11 +343,11 @@ fn switch_target_action(
 }
 
 #[cfg(windows)]
-fn browser_name(name: &str) -> Option<&'static str> {
+pub(crate) fn browser_name(name: &str) -> Option<&'static str> {
     match name.trim_start_matches("the ").trim_end_matches(" browser") {
-        "microsoft edge" | "edge" => Some("msedge.exe"),
-        "google chrome" | "chrome" => Some("chrome.exe"),
-        "mozilla firefox" | "firefox" => Some("firefox.exe"),
+        "microsoft edge" | "edge" | "msedge" | "msedge.exe" => Some("msedge.exe"),
+        "google chrome" | "chrome" | "chrome.exe" => Some("chrome.exe"),
+        "mozilla firefox" | "firefox" | "firefox.exe" => Some("firefox.exe"),
         _ => None,
     }
 }
@@ -357,6 +357,13 @@ fn browser_name(name: &str) -> Option<&'static str> {
 #[cfg(windows)]
 fn desktop_shortcut(cmd: &str) -> Option<(&'static str, Value)> {
     let cmd = cmd.strip_prefix("i said ").unwrap_or(cmd).trim_end_matches(" please");
+    for prefix in ["go to ", "switch to ", "open "] {
+        if let Some((browser, site)) = cmd.strip_prefix(prefix).and_then(|s| s.split_once(" and open "))
+            && let (Some(browser), Some(url)) = (browser_name(browser), known_site_url(site))
+        {
+            return Some(("open_url", json!({"browser": browser, "url": url})));
+        }
+    }
     let shortcut = |keys: &str, target: &str| ("hotkey", json!({"keys":keys,"desktop_scope":target}));
     if let Some(name) = cmd.strip_prefix("open ").or_else(|| cmd.strip_prefix("launch "))
         .or_else(|| cmd.strip_prefix("start "))
@@ -421,6 +428,7 @@ fn windows_final_offline_commands() {
     for (phrase, field, value) in [
         ("Okay now open Paint app.", "app", "paint"),
         ("Open Microsoft Edge", "app", "msedge"),
+        ("Go to Microsoft Edge and open LinkedIn", "browser", "msedge.exe"),
         ("Open LinkedIn over here", "desktop_scope", "browser"),
         ("Open LinkedIn in Microsoft Edge", "desktop_scope", "msedge.exe"),
         ("Close this Chrome browser tab", "desktop_scope", "chrome.exe"),

@@ -20,7 +20,7 @@ For interactive verification use two local HTML fixtures with unique titles in a
 ## Remaining acceptance checks
 
 - Keep speech corrections after long pauses attached to their intended request. Test English and Hinglish, background chatter and end-to-end cancellation.
-- Verify exact requested row and column counts and formula results in a disposable workbook. A screenshot alone cannot establish the count outside the viewport.
+- Verify end-to-end Excel creation and edits in a disposable workbook. Windows now probes the first contiguous table at UsedRange's origin for explicit numeric row and column requests. The check requires a filled rectangle and at least one formula when requested. It cannot prove correctness of the formulas, distinguish old rows from new rows, or validate a second table elsewhere. The probe is read-only, bound to the active Excel window and capped at 100,000 cells. A blocked COM connection fails verification.
 - Verify Paint produces the requested drawing and stops sending input on cancel. Cancellation must not dismiss an unrelated dialog.
 - Check the settings panel at 100, 125, 150 and 200 percent scale. The first palette pass still uses fontdue.
 - Test cloud discovery with dedicated test credentials. A provider listing a model does not guarantee support for vision or tool calls.

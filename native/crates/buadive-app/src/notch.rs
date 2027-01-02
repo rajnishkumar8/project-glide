@@ -1086,20 +1086,27 @@ fn paint_compact_notch(
     let (phase, primary_label, _sub_label) = resolve_compact_phase(rows);
     let sec = rows.seconds;
 
-    // GlideForth chromatic twin-wing emblem (high-res App-256.png baked into OUT_DIR/logo.rgba).
-    let logo = bua_logo_pixmap();
-    let logo_scale = (26.0 * scale) / logo.width() as f32;
-    frame.draw_pixmap(
-        0,
-        0,
-        logo.as_ref(),
-        &PixmapPaint {
-            quality: FilterQuality::Bilinear,
-            ..PixmapPaint::default()
-        },
-        Transform::from_scale(logo_scale, logo_scale).post_translate(8.0 * scale, (cy - 13.0) * scale),
-        None,
-    );
+    // Draw the two wings in device space so the mark stays sharp at fractional DPI.
+    use tiny_skia::{GradientStop, LinearGradient, Point, SpreadMode};
+    let mint = Color::from_rgba8(100, 244, 200, 255);
+    let lavender = Color::from_rgba8(185, 165, 255, 255);
+    for (points, from, to) in [
+        ([-85.,-10., -54.,73., -57.,55., 94.,86., 57.,17., 37.,41., -85.,-10.], mint, lavender),
+        ([-73.,-90., -46.,-7., -64.,-14., 56.,20., 15.,-45., -15.,-12., -73.,-90.], lavender, mint),
+    ] {
+        let x = |v: f32| 8. + (104. + v) * 26. / 216.;
+        let y = |v: f32| cy - 13. + (106. - v) * 26. / 216.;
+        let mut wing = PathBuilder::new();
+        wing.move_to(x(points[0]), y(points[1]));
+        for c in points[2..].chunks_exact(6) {
+            wing.cubic_to(x(c[0]), y(c[1]), x(c[2]), y(c[3]), x(c[4]), y(c[5]));
+        }
+        wing.close();
+        paint.shader = LinearGradient::new(Point::from_xy(10., cy), Point::from_xy(32., cy),
+            vec![GradientStop::new(0., from), GradientStop::new(1., to)],
+            SpreadMode::Pad, Transform::identity())?;
+        frame.fill_path(&wing.finish()?, &paint, FillRule::Winding, transform, None);
+    }
     let answering = rows.show_compact_output && !rows.running && !rows.listening;
     let active = rows.running || rows.listening || rows.speaking;
     if answering || (!active && t <= 0.68) {
@@ -1109,10 +1116,10 @@ fn paint_compact_notch(
                 let txt = quick::typing_text();
                 (txt, (245, 249, 255))
             } else {
-                ((if answering { "Ask a follow-up…" } else { "Ask GlideForth…" }).to_string(), (200, 224, 250))
+                ((if answering { "Continue here…" } else { "What can I do for you?" }).to_string(), (183, 190, 197))
             };
             #[cfg(not(windows))]
-            let (display, rgb) = ((if answering { "Ask a follow-up…" } else { "Ask GlideForth…" }).to_string(), (200, 224, 250));
+            let (display, rgb) = ((if answering { "Continue here…" } else { "What can I do for you?" }).to_string(), (183, 190, 197));
             let clipped = truncate_tail(&display, font, 13.5 * scale, (lw - 130.).max(40.) * scale);
             draw_text(&mut frame, font, &clipped, 13.5 * scale,
                 (44. * scale) as i32, ((cy + 5.) * scale) as i32, rgb);
@@ -1166,21 +1173,27 @@ fn paint_compact_notch(
                     ((cy + 5.0) * scale) as i32, (218, 232, 251));
             }
         } else {
-            // Two tapered wings, quiet at silence. The existing timer smooths the mic samples.
+            // Two phase-offset ribbons, driven by live samples while listening.
             let mid = lw * 0.5;
-            for i in 0..41 {
-                let u = i as f32 / 40.0;
-                let envelope = (std::f32::consts::PI * u).sin().max(0.0);
-                let level = if sound {
-                    wave[i * 15 / 40].clamp(0.0, 1.0).sqrt()
-                } else {
-                    0.18 + 0.14 * (sec * 4.0 - u * 9.0).sin()
-                };
-                let amplitude = 1.1 + envelope * (0.8 + level * 12.0);
-                let x = mid + (u - 0.5) * 176.0;
-                paint.set_color(if sound { Color::from_rgba8(100, 244, 200, 245) } else { Color::from_rgba8(185, 165, 255, 240) });
-                frame.fill_path(&rounded_rect(x, cy - amplitude, 2.8, amplitude * 1.55, 1.3)?,
-                    &paint, FillRule::Winding, transform, None);
+            let half = ((lw - 94.) * 0.5).clamp(16., 91.);
+            for layer in 0..2 {
+                let mut ribbon = PathBuilder::new();
+                for i in 0..=80 {
+                    let u = i as f32 / 80.;
+                    let env = (std::f32::consts::PI * u).sin();
+                    let level = if sound { wave[i * 15 / 80].clamp(0., 1.).sqrt() } else { 0.32 };
+                    let y = cy + (u * 10. + sec * 4. + layer as f32 * 1.4).sin() * env * (1. + level * 10.);
+                    let x = mid + (u * 2. - 1.) * half;
+                    if i == 0 { ribbon.move_to(x, y); } else { ribbon.line_to(x, y); }
+                }
+                let alpha = if layer == 0 { 242 } else { 115 };
+                let edge = if sound { Color::from_rgba8(100,244,200,alpha) } else { Color::from_rgba8(185,165,255,alpha) };
+                paint.shader = LinearGradient::new(Point::from_xy(mid-half,cy), Point::from_xy(mid+half,cy),
+                    vec![GradientStop::new(0.,edge), GradientStop::new(0.5,Color::from_rgba8(185,165,255,alpha)),
+                        GradientStop::new(1.,edge)], SpreadMode::Pad, Transform::identity())?;
+                frame.stroke_path(&ribbon.finish()?, &paint, &Stroke {
+                    width: if layer == 0 { 2.2 } else { 1.4 }, line_cap: LineCap::Round, ..Stroke::default()
+                }, transform, None);
             }
         }
         if active {

@@ -2051,7 +2051,7 @@ impl AgentHarness {
                             self.traces.push_event(&run_id, TraceEvent::new(step, TraceEventKind::Error,
                                 "Local action failed", e.to_string()).with_duration(local_started.elapsed().as_millis() as u64));
                             // Never let a planner retry a target mismatch against another app.
-                            if args.get("desktop_scope").is_some() || (offline_direct_only && tool == "open_app") {
+                            if args.get("desktop_scope").is_some() || args.get("browser").is_some() || (offline_direct_only && tool == "open_app") {
                                 final_summary = format!("Could not complete this command. {e}");
                                 final_success = false;
                                 verification_state = VerificationState::Blocked;
@@ -2943,9 +2943,7 @@ impl AgentHarness {
                 };
             }
 
-            let paint_plan = matches!(cfg.provider, buadive_core::ProviderKind::Codex)
-                && last_snap.as_ref().is_some_and(|s| s.window.process_name.eq_ignore_ascii_case("mspaint.exe"))
-                && (drawing_request(&input.text) || drawing_follow_up(&input.text));
+            let paint_plan = paint_drawing(last_snap.as_ref(), &input.text);
             let reviewing_paint = paint_plan && verify_passes > 0 && !pending_images.is_empty();
             if reviewing_paint {
                 turn_prompt = format!("Review only. Goal: {}\nExecuted: {}\n{}\nReturn one JSON object. Do not repeat the drawing.",
@@ -2999,7 +2997,7 @@ impl AgentHarness {
             } else {
                 cfg.reasoning_effort
             };
-            let native_form = pending_images.is_empty() && last_snap.as_ref().is_some_and(|snap| {
+            let native_form = !paint_plan && pending_images.is_empty() && last_snap.as_ref().is_some_and(|snap| {
                     let goal = input.text.to_ascii_lowercase();
                     !snap.nodes.iter().any(|n| n.role == "doc")
                         && snap.nodes.iter().any(|n| matches!(n.role.as_str(), "edit"|"chk"|"combo"))
@@ -3088,7 +3086,11 @@ impl AgentHarness {
             }
             let in_excel = last_snap.as_ref().is_some_and(|s| is_excel(&s.window.process_name));
             if in_excel {
-                turn_prompt.push_str("\n[Excel] Resolve any modal first. Never discard unsaved work without permission. Confirm the intended sheet and empty destination. For tables use one rectangular tab/newline-separated type_text paste from a single cell, not repeated clicks. Use numeric values and formulas where appropriate. For presentation requests style the header, format dates and amounts, separate totals and AutoFit only affected columns. End edits with a screenshot of the affected range. Check the visible values, alignment, clipping, ### and formula errors before reporting success. Never infer approval from silence.\n");
+                #[cfg(windows)]
+                if let Some(table) = crate::excel::Table::requested(&input.text) {
+                    sheet.table = Some(table);
+                }
+                turn_prompt.push_str("\n[Excel] Resolve any modal first. Never discard unsaved work without permission. Confirm the intended sheet and empty destination. For tables select a single empty starting cell. Use clipboard_write with paste=true and rectangular TSV (tabs separate columns, newlines separate rows). For large tables paste a header and one formula row, then select the data range via Name Box and use Ctrl+D to fill down. Never shrink the requested dimensions. Use numeric values and formulas where appropriate. For presentation requests style the header, format dates and amounts, separate totals and AutoFit only affected columns. End edits with a screenshot of the affected range. Check the visible values, alignment, clipping, ### and formula errors before reporting success. Never infer approval from silence.\n");
             }
             if sheet.submit_frame(!pending_images.is_empty() && in_excel && last_snap.as_ref().is_some_and(|s| s.window.hwnd == sheet.window)) {
                 turn_prompt.push_str("\n[Review] Inspect the attached result against the whole request. Correct defects, or report what you cannot verify.\n");
@@ -3550,7 +3552,7 @@ impl AgentHarness {
                                     local_cv_checks += 1;
                                 }
                                 if let Some(snap) = last_snap.as_ref() {
-                                    sheet.record(&snap.window.process_name, snap.window.hwnd, &exec.tool,
+                                    sheet.record(&snap.window.process_name, snap.window.hwnd, if exec.tool == "clipboard_write" && s_act.step.args["paste"] == true { "paste" } else { &exec.tool },
                                         s_act.step.args.get("keys").and_then(|v| v.as_str()).unwrap_or_default());
                                 }
                                 if is_mutating_desktop_tool(&exec.tool) {
@@ -3944,6 +3946,19 @@ impl AgentHarness {
                             break 'planning;
                         }
                         recovery_note = SHEET_REVIEW_REQUEST.into();
+                        continue;
+                    }
+                    #[cfg(windows)]
+                    if !is_clarification_or_incomplete(&summary)
+                        && let Some(problem) = sheet.range_error(last_snap.as_ref()).await
+                    {
+                        if sheet.range_retry || self.hub.is_cancelled() {
+                            final_success = false;
+                            final_summary = format!("Incomplete. {problem}");
+                            break 'planning;
+                        }
+                        sheet.range_retry = true;
+                        recovery_note = format!("[VERIFY] {problem} Inspect the sheet and complete the missing range without overwriting unrelated data. Report incomplete if blocked.");
                         continue;
                     }
                     // Reject empty/ellipsis placeholder done responses (e.g. model echoing "...")
@@ -4867,6 +4882,20 @@ impl AgentHarness {
                                 final_summary.clear();
                                 break;
                             }
+                            #[cfg(windows)]
+                            if !is_clarification_or_incomplete(&final_summary)
+                                && let Some(problem) = sheet.range_error(last_snap.as_ref()).await
+                            {
+                                if sheet.range_retry || self.hub.is_cancelled() {
+                                    final_success = false;
+                                    final_summary = format!("Incomplete. {problem}");
+                                    break 'planning;
+                                }
+                                sheet.range_retry = true;
+                                recovery_note = format!("[VERIFY] {problem} Inspect the sheet and complete the missing range without overwriting unrelated data. Report incomplete if blocked.");
+                                final_summary.clear();
+                                break;
+                            }
                             #[cfg(target_os = "linux")]
                             if silent_voice_reply(&final_summary, spoken) {
                                 silent = true;
@@ -5288,7 +5317,7 @@ impl AgentHarness {
                                     local_cv_checks += 1;
                                 }
                                 if let Some(snap) = last_snap.as_ref() {
-                                    sheet.record(&snap.window.process_name, snap.window.hwnd, &exec.tool,
+                                    sheet.record(&snap.window.process_name, snap.window.hwnd, if exec.tool == "clipboard_write" && planned.args["paste"] == true { "paste" } else { &exec.tool },
                                         planned.args.get("keys").and_then(|v| v.as_str()).unwrap_or_default());
                                 }
                                 if is_mutating_desktop_tool(&exec.tool) {
@@ -6181,6 +6210,10 @@ fn is_excel(process: &str) -> bool {
 // A screenshot in the same batch as done has not reached the planner yet.
 #[derive(Default)]
 struct SheetReview {
+    #[cfg(windows)]
+    table: Option<crate::excel::Table>,
+    #[cfg(windows)]
+    range_retry: bool,
     dirty: bool,
     window: isize,
     captured: bool,
@@ -6188,9 +6221,20 @@ struct SheetReview {
 }
 
 impl SheetReview {
+    #[cfg(windows)]
+    async fn range_error(&self, active: Option<&UiSnapshot>) -> Option<String> {
+        let table = self.table?;
+        if self.window == 0 || !active.is_some_and(|s| !s.is_excluded_window
+            && is_excel(&s.window.process_name) && s.window.hwnd == self.window)
+        {
+            return Some("The requested Excel table has no verified edit in the active window.".into());
+        }
+        table.verify(self.window).await.err()
+    }
+
     fn record(&mut self, process: &str, hwnd: isize, tool: &str, keys: &str) {
         let edit_key = tool == "hotkey" && matches!(keys.to_ascii_lowercase().as_str(),
-            "ctrl+v" | "ctrl+b" | "ctrl+i" | "ctrl+u" | "ctrl+shift+$" | "delete");
+            "ctrl+d" | "ctrl+v" | "ctrl+b" | "ctrl+i" | "ctrl+u" | "ctrl+shift+$" | "delete");
         if is_excel(process) && (edit_key || matches!(tool, "type_text" | "paste" | "set_value" | "drag")) {
             self.dirty = true;
             self.window = hwnd;
@@ -6204,7 +6248,8 @@ impl SheetReview {
 
     fn submit_frame(&mut self, available: bool) -> bool {
         if std::mem::take(&mut self.captured) && available {
-            *self = Self::default();
+            self.dirty = false;
+            self.requested = false;
             return true;
         }
         false
@@ -7198,6 +7243,22 @@ fn is_placeholder_done(summary: &str) -> bool {
         s.to_ascii_lowercase().as_str(),
         "..." | "…" | "concise verified result" | "<verified summary>"
     )
+}
+
+fn paint_drawing(snap: Option<&UiSnapshot>, goal: &str) -> bool {
+    snap.is_some_and(|s| !s.is_excluded_window && s.window.process_name.eq_ignore_ascii_case("mspaint.exe"))
+        && (drawing_request(goal) || drawing_follow_up(goal))
+}
+
+#[test]
+fn paint_route_depends_on_foreground_and_goal_only() {
+    let mut snap = UiSnapshot::default();
+    snap.window.process_name = "MSPAINT.EXE".into();
+    assert!(paint_drawing(Some(&snap), "Over here draw a sun rising from the mountains"));
+    assert!(!paint_drawing(Some(&snap), "Close Paint"));
+    snap.is_excluded_window = true;
+    assert!(!paint_drawing(Some(&snap), "Draw a house"));
+    assert!(!paint_drawing(None, "Draw a house"));
 }
 
 fn drawing_request(goal: &str) -> bool {

@@ -8,6 +8,8 @@ mod linux_blocks;
 mod linux_gameplay;
 mod search;
 mod agenda;
+#[cfg(windows)]
+mod excel;
 mod local;
 #[cfg(target_os = "linux")]
 mod jev_navigation;
